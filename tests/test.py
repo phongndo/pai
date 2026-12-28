@@ -287,6 +287,29 @@ def run():
     assert call("ls")["sessions"][0]["queued"] == "0"
     assert json.loads(read(dst)["prompt"]) == packet
     call("new", "--from", src, "--", sys.executable, agent, cwd=root, code=3)
+    flags = ["--from", src, "--model", "large", "--effort", "high"]
+    configured = call("new", *flags, "--", sys.executable, agent, "options")
+    sid = configured["id"]
+    assert configured["model"] == "large" and configured["effort"] == "high"
+    wait(configured["ref"])
+    assert read(configured["ref"])["result"] == "large/high"
+    options = call("read", sid, "--config")["options"]
+    assert [o["id"] for o in options] == ["engine", "reason"]
+    assert options[0]["values"] == ["small", "large"]
+    wait(send(sid, "config-change"))
+    assert call("read", sid)["effort"] == "low"
+    call("stop", sid, "--close")
+    restored = call("send", sid, "--resume")
+    assert restored["model"] == "large" and restored["effort"] == "high"
+    for mode in ("ignored", ""):
+        refused = call("new", *flags, "--", sys.executable, agent, mode, code=1)
+        assert refused["status"] == "failed" and "model" in refused["error"]
+        assert wait(refused["ref"], 5)["status"] == "failed"
+        assert not any(e["kind"] == "running" for e in call("read", refused["ref"], "--events")["events"])
+    new("options", "--effort", "high", code=1)
+    new("options", "--model", "no-such-model", code=1)
+    call("new", "--model", "small", "--model", "large", "--", sys.executable, agent, code=2)
+    assert call("read", a, "--config")["options"] == []
     parent = send(a, "delegate")
     wait(parent)
     child = read(parent)["result"]

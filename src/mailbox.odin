@@ -26,6 +26,18 @@ packet :: proc(r: Request, ref: string) -> Obj {
 
 read_session :: proc(c: ^Client, r: Request, s: Row) {
 	switch r.mode {
+	case "--config":
+		options := one("select options from settings where id=?", r.id)["options"]
+		reply(
+			c,
+			Obj {
+				"id" = r.id,
+				"status" = s["status"],
+				"model" = s["model"],
+				"effort" = s["effort"],
+				"options" = decode(options if options != "" else "[]"),
+			},
+		)
 	case "--commands":
 		reply(
 			c,
@@ -81,9 +93,9 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 			}
 		}
 		reply(c, struct {
-			id, native, status, reason: string,
-			turns:                      [dynamic]Row,
-		}{s["id"], s["native"], s["status"], s["error"], rows})
+			id, native, status, reason, model, effort: string,
+			turns:                                     [dynamic]Row,
+		}{s["id"], s["native"], s["status"], s["error"], s["model"], s["effort"], rows})
 	}
 }
 
@@ -95,7 +107,10 @@ wake :: proc(c: ^Client, immediate := false) {
 	switch state in c.state {
 	case Starting:
 		if !dirty[state.sid] {return}
-		s := one("select id,native,status,error,can_load from visible where id=?", state.sid)
+		s := one(
+			"select id,native,status,error,can_load,model,effort from visible left join settings using(id) where id=?",
+			state.sid,
+		)
 		if s["status"] == "starting" {return}
 		s["ref"] = state.ref
 		if s["error"] != "" {
@@ -204,6 +219,14 @@ create :: proc(c: ^Client, r: Request) {
 		r.args[0],
 		encode(r.args),
 	)
+	if r.model != "" || r.effort != "" {
+		query(
+			"insert into settings(id,requested_model,requested_effort) values(?,?,?)",
+			id,
+			r.model,
+			r.effort,
+		)
+	}
 	event(id, "", "created", r.parent)
 	ref := ""
 	if context_packet != "" {ref = enqueue(id, r.sender, context_packet)}
@@ -348,6 +371,11 @@ handle :: proc(c: ^Client, r: Request) {
 		fail(c, "invalid request bounds", 2)
 		return
 	}
+	if (r.model != "" && !valid_selection(r.model)) ||
+	   (r.effort != "" && !valid_selection(r.effort)) {
+		fail(c, "invalid model or effort", 2)
+		return
+	}
 	if r.cmd == "wait" && (len(r.args) == 0 || len(r.args) > 64) {
 		fail(c, "invalid wait targets", 2)
 		return
@@ -372,7 +400,7 @@ handle :: proc(c: ^Client, r: Request) {
 		s: Row
 		if r.cmd == "read" {
 			s = one(
-				"select id,native,status,error,commands from visible where id=? and cwd=?",
+				"select id,native,status,error,commands,model,effort from visible left join settings using(id) where id=? and cwd=?",
 				r.id,
 				r.cwd,
 			)
@@ -416,6 +444,7 @@ handle :: proc(c: ^Client, r: Request) {
 			if r.mode != "" &&
 			   r.mode != "--events" &&
 			   r.mode != "--packet" &&
+			   r.mode != "--config" &&
 			   r.mode != "--commands" {fail(c, "invalid read mode", 2); return}
 			read_session(c, r, s)
 		case "stop":

@@ -96,6 +96,9 @@ open_store :: proc() {
 		create table if not exists turns(
 			turn integer primary key, id text, sender text, prompt text, status text default 'queued',
 			result text default '', reason text default '');
+		create table if not exists settings(
+			id text primary key, requested_model text default '', requested_effort text default '',
+			model text default '', effort text default '', options text default '[]');
 		create table if not exists receipts(
 			id text, sender text, key text, turn integer, primary key(id,sender,key));
 		create index if not exists mailbox on turns(id,status,turn);
@@ -221,7 +224,9 @@ finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string) {
 offline :: proc(x: ^Agent, why: string) {
 	query("begin")
 	if work := active(x); work != nil {finish(x, work, .uncertain, why)}
-	status := "offline" if x.native != "" else "failed"
+	// The in-memory ID may be provisional while setting up a new model.
+	status :=
+		"offline" if one("select native from sessions where id=?", x.sid)["native"] != "" else "failed"
 	query("update sessions set status=?,error=?,commands='[]' where id=?", status, why, x.sid)
 	event(x.sid, "", status, why)
 	query("commit")

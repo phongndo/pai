@@ -186,6 +186,12 @@ update :: proc(x: ^Agent, params: Obj) {
 	if str(params["sessionId"]) != x.native || x.native == "" {return}
 	u := obj(params["update"])
 	kind := str(u["sessionUpdate"])
+	if kind == "config_option_update" {
+		if _, opening := x.state.(Opening); !opening {
+			save_settings(x.sid, selectors(u))
+		}
+		return
+	}
 	if kind == "available_commands_update" {
 		commands := encode(arr(u["availableCommands"]))
 		if len(commands) > 65536 {commands = "[]"}
@@ -303,7 +309,10 @@ receive :: proc(x: ^Agent, m: Obj) {
 			params["sessionId"] = x.native
 			method = "session/load"
 		}
-		x.state = Opening{state.deadline, load}
+		x.state = Opening {
+			deadline = state.deadline,
+			can_load = load,
+		}
 		request(x, method, params)
 	case Opening:
 		if x.native != "" && "sessionId" in res && str(res["sessionId"]) != x.native {
@@ -318,7 +327,10 @@ receive :: proc(x: ^Agent, m: Obj) {
 			}
 			x.native = keep(native)
 		}
+		options := selectors(res)
+		if !configure_session(x, state, options) {return}
 		query("begin")
+		save_settings(x.sid, options)
 		query(
 			"update sessions set native=?,can_load=?,status='idle',error='' where id=?",
 			x.native,

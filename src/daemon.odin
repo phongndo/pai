@@ -55,6 +55,11 @@ Initializing :: struct {
 Opening :: struct {
 	deadline: int,
 	can_load: bool,
+	stage:    enum {
+		Setup,
+		Model,
+		Effort,
+	},
 }
 Awaiting_Commands :: struct {
 	deadline: int,

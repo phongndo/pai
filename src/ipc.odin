@@ -16,6 +16,7 @@ Request :: struct {
 	message, parent, source, key:          string `json:",omitempty"`,
 	mode, option, ticket:                  string `json:",omitempty"`,
 	objective, decisions, artifacts, open: string `json:",omitempty"`,
+	model, effort:                         string `json:",omitempty"`,
 	limit, timeout:                        int,
 	args, environment:                     []string `json:",omitempty"`,
 }

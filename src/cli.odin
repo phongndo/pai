@@ -9,13 +9,13 @@ import p "core:sys/posix"
 
 VERSION :: "0.1.0"
 HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
-  new [--parent ID] [--from ID:TURN] NAME [-- ARG ...]
+  new [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
   new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
   send ID --select TICKET OPTION   answer a permission request
   send ID --resume                 load a disconnected session
   wait ID[:TURN] ... [--timeout SECONDS]   first completion or blocker
-  read ID[:TURN] [--limit N | --commands | --events | --packet]
+  read ID[:TURN] [--limit N | --commands | --config | --events | --packet]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   ls                               list sessions
   ls --harnesses [--installed]      show known launch commands
@@ -75,6 +75,14 @@ parse :: proc(args: []string) -> (r: Request) {
 		switch r.cmd {
 		case "new":
 			switch flag {
+			case "--model":
+				if r.model != "" {die("duplicate --model")}
+				r.model = take(&a)
+				if !valid_selection(r.model) {die("invalid model")}
+			case "--effort":
+				if r.effort != "" {die("duplicate --effort")}
+				r.effort = take(&a)
+				if !valid_selection(r.effort) {die("invalid effort")}
 			case "--parent":
 				r.parent = take(&a)
 			case "--from":
@@ -148,6 +156,7 @@ parse :: proc(args: []string) -> (r: Request) {
 				if r.limit < 1 || r.limit > 20 {die("limit must be 1..20")}
 			} else if r.mode == "" &&
 			   (flag == "--commands" ||
+					   flag == "--config" ||
 					   flag == "--events" ||
 					   flag == "--packet") {r.mode = flag} else {die("invalid read option")}
 		case "stop":

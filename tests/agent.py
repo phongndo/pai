@@ -14,6 +14,21 @@ if mode == "stuck":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
+model, effort = "small", "low"
+
+
+def options():
+    levels = ["low", "high"] if model == "large" else ["low"]
+    return [
+        dict(id="access", category="mode", type="select", currentValue="ask",
+             options=[{"value": "bypass"}]),
+        dict(id="engine", category="model", type="select", currentValue=model,
+             options=[{"group": "vendor", "options": [{"value": "small"}, {"value": "large"}]}]),
+        dict(id="reason", category="thought_level", type="select", currentValue=effort,
+             options=[dict(value=level) for level in levels])
+    ]
+
+
 def emit(**fields):
     print(json.dumps({"jsonrpc": "2.0", **fields}, ensure_ascii=False), flush=True)
 
@@ -46,20 +61,31 @@ for line in sys.stdin:
                              "agentCapabilities": {"loadSession": mode != "fresh"}})
     elif op in ("session/new", "session/load"):
         assert params["cwd"] == os.getcwd() and params["mcpServers"] == []
+        config = {"configOptions": options()} if mode in ("options", "ignored") else {}
         if op == "session/load":
             assert mode != "fresh" and params["sessionId"] == session
             chunk("old replay")
             if mode == "lost":
                 emit(id=rid, error={"code": -32000, "message": "missing session"})
                 continue
-            emit(id=rid, result={"sessionId": "other"} if mode == "swapped" else {})
+            emit(id=rid, result={"sessionId": "other"} if mode == "swapped" else config)
         else:
-            emit(id=rid, result={"sessionId": session})
+            emit(id=rid, result={"sessionId": session, **config})
         if op == "session/load" and mode == "silent":
             continue
         if op == "session/load":
             time.sleep(.035)
         update("available_commands_update", availableCommands=[{"name": "echo", "description": "Echo"}])
+    elif op == "session/set_config_option":
+        assert params["sessionId"] == session and mode in ("options", "ignored")
+        if params["configId"] == "engine":
+            assert params["value"] == "large"
+            if mode != "ignored":
+                model = "large"
+        else:
+            assert params["configId"] == "reason" and params["value"] == "high" and model == "large"
+            effort = "high"
+        emit(id=rid, result={"configOptions": options()})
     elif op == "session/prompt":
         assert active is None and params["sessionId"] == session
         active = rid
@@ -72,7 +98,13 @@ for line in sys.stdin:
         if text == "broken":
             print("bad frame", flush=True)
             continue
-        if text == "wrong-id":
+        if text == "config-change":
+            effort = "low"
+            update("config_option_update", configOptions=options())
+            finish("changed")
+        elif mode == "options":
+            finish(model + "/" + effort)
+        elif text == "wrong-id":
             emit(id=rid + 1, result={"stopReason": "end_turn"})
         elif text in ("large", "oversized"):
             for _ in range(9 if text == "oversized" else 6):
