@@ -6,11 +6,15 @@ description: Use Pai to delegate coding tasks through ACP, coordinate parallel w
 # Pai
 
 Run in the same working directory as the intended session. Start with `pai --json ls`.
-Reuse an appropriate session for follow-ups. Launch an installed, authenticated ACP
-command for new context. Check `pai --help` for syntax.
+Reuse a suitable session for follow-ups. For new context, discover names with
+`pai --json ls --harnesses --installed`. This checks executables only. Login and
+ACP capabilities depend on the native harness. Use `pai new claude`, `pai new agy`,
+`pai new fx` or `pai new pi` when installed. For an unlisted server, use
+`pai new -- PROGRAM ARGS...` with its documented ACP stdio command. Never install
+an adapter, change permissions or switch accounts based on a discovery result.
 
 ```sh
-worker=$(pai new -- codex-acp)
+worker=$(pai new codex)
 turn=$(pai send "$worker" 'Review src/store.odin for restart races. No edits. Return file and line evidence.')
 pai wait "$turn" --timeout 120
 pai --json read "$turn"
@@ -45,7 +49,7 @@ For a fresh harness, inspect the packet before sending it.
 
 ```sh
 pai read "$turn" --packet --objective 'Verify the reported race' --artifacts 'src/store.odin'
-next=$(pai new --from "$turn" --objective 'Verify the reported race' --artifacts 'src/store.odin' -- opencode acp)
+next=$(pai new --from "$turn" --objective 'Verify the reported race' --artifacts 'src/store.odin' opencode)
 pai wait "$next"
 pai --json read "$next"
 ```

@@ -10,17 +10,16 @@ Scripts and other agents use the same six CLI commands.
 ```sh
 nix build
 export PATH="$PWD/result/bin:$PATH"
-worker=$(pai new -- codex-acp)
+pai ls --harnesses --installed
+worker=$(pai new codex)
 turn=$(pai send "$worker" 'Review src/store.odin for restart races. No edits. Cite line numbers.')
 pai wait "$turn" --timeout 120
 pai read "$turn"
 ```
 
-Use an installed, authenticated [ACP command](https://agentclientprotocol.com/get-started/agents).
-For example, substitute `opencode acp` for `codex-acp`. Everything after `--` in
-`new` is an argument vector. Pai resolves the executable using the caller's PATH and
-executes it directly. You choose the agent, its flags, credentials and model settings.
-Never put secrets in the arguments. The launch command is saved for recovery.
+Choose an installed, authenticated [ACP command](https://agentclientprotocol.com/get-started/agents).
+The example uses the Codex adapter. Substitute `agy`, `fx`, `claude`, `pi` or
+`opencode` to use another harness. Pai does not install programs or log you in.
 
 To try this checkout without a provider, run the following in `nix develop`.
 
@@ -37,6 +36,58 @@ The macOS package uses libSystem. The Linux package is statically linked.
 The optional [Agent Skill](skills/pai/SKILL.md) ships in `result/share/pai/skills/pai/`.
 Copy that directory to the harness's skill search path. Pai never edits the harness's configuration.
 
+## Using another harness
+
+`pai ls --harnesses` shows known names and the exact argument vectors. Add
+`--installed` to show only programs found on PATH. This works offline, starts
+no daemon and executes none of the listed programs. `installed` only checks the
+launch executable. Check that it's the expected program, particularly for short
+names such as Vercel's `fx`. Adapters may require a separate CLI, environment
+settings and a provider login. Actual capabilities are negotiated on connection.
+
+| Shortcut | Local command |
+| --- | --- |
+| `pai new claude` | `claude-agent-acp` from [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp) |
+| `pai new agy` | `agy acp` or `antigravity acp` |
+| `pai new fx` | `fx acp` from [Vercel FX](https://github.com/vercel-labs/fx) |
+| `pai new pi` | [`pi-acp`](https://www.npmjs.com/package/pi-acp) with `pi` installed |
+| `pai new codex` | `codex-acp` |
+| `pai new copilot` | `copilot --acp --stdio` |
+| `pai new opencode` | `opencode acp` |
+
+The [built-in list](src/harnesses.odin) contains 48 launch commands. It recognizes
+all 46 [ACP registry](https://agentclientprotocol.com/get-started/registry) IDs
+checked on 2026-12-28. Kimi and OpenCode each have two IDs for one command.
+FX, Hermes, OpenClaw and OpenHands are additional entries. The list ships in
+the executable. It never fetches remote updates. Native flags go after `--`,
+for example `pai new fx -- --ask`. For a temporary Nix environment with the
+Codex and Pi adapters, run `nix shell nixpkgs#codex-acp nixpkgs#pi-acp`.
+The Claude adapter is available as `nixpkgs#claude-agent-acp` where unfree
+packages are allowed.
+
+**Any ACP v1 stdio server can be tried immediately.** Run
+`pai new -- my-agent serve --acp` with the command documented by its author.
+There is no need to register it or modify Pai. A CLI's private RPC or JSON
+output mode needs an ACP adapter.
+
+For a reusable name, add an entry to `~/.pai/harnesses.json` (or
+`$PAI_HOME/harnesses.json`). Create the directory with mode 0700 if needed.
+
+```json
+{
+  "my-agent": ["my-agent", "serve", "--acp"],
+  "review": ["/opt/tools/reviewer", "acp", "--profile", "code review"]
+}
+```
+
+Use `pai new review` immediately. Each element is one literal argument.
+Use a PATH command or an absolute executable path. Pai does no shell expansion.
+Names use lowercase letters, digits, underscores and hyphens, cannot start with
+a hyphen and cannot replace built-ins. The file must be owned by you, at most
+64 KiB, and writable only by you. Pai ignores project-local registrations.
+New sessions save their resolved command for recovery. Editing a shortcut
+doesn't change an existing session. Never put secrets in launch arguments.
+
 ## Sessions and turns
 
 Run commands from the **same physical working directory**. Pai uses the whole path as
@@ -46,7 +97,7 @@ mailbox. A reference such as `ec2be681300d4a45:7` selects one turn in it.
 
 | Command | Result |
 | --- | --- |
-| `pai new [--parent ID] -- PROGRAM ARGS...` | Wait for ACP initialization and session creation, then print the Pai ID. |
+| `pai new [--parent ID] NAME [-- ARGS...]` | Wait for ACP initialization and session creation, then print the Pai ID. |
 | `pai send ID [--key KEY] TEXT` | Persist one turn and print its reference. Use `-` to read stdin or `-- TEXT` for a flag-like argument. |
 | `pai wait REF... [--timeout SECONDS]` | Block on up to 64 turns. Return the first completion or blocker. A bare ID selects the latest turn at registration. |
 | `pai read REF [--limit N]` | Read one exact turn or the latest 1–20 turns for a session, newest first. Default 1. |
@@ -118,7 +169,7 @@ exactly-once behavior inside an external tool.
 
 ```sh
 pai read "$turn" --packet --objective 'Check the finding' --artifacts 'src/store.odin'
-next=$(pai new --from "$turn" --objective 'Check the finding' --artifacts 'src/store.odin' -- opencode acp)
+next=$(pai new --from "$turn" --objective 'Check the finding' --artifacts 'src/store.odin' opencode)
 pai wait "$next" && pai read "$next"
 ```
 
@@ -179,11 +230,30 @@ Tested on 2026-12-28 with native Apple Silicon and x86-64 Linux, and with Intel
 macOS binaries under Rosetta. Linux ARM64 was type-checked and the flake evaluated
 for all four systems. Native Linux ARM64 execution remains unverified.
 
-| Harness tested on macOS | Observed |
+### Live checks on macOS
+
+| Harness | Observed |
 | --- | --- |
-| codex-acp 2.9.0 | Creation, command discovery, prompt, release, native reload and follow-up recalling the previous answer succeeded. |
-| OpenCode 2.6.7, `opencode acp` | Creation, command discovery and reload succeeded. Prompt returned an authentication error. |
-| Other ACP adapters | Untested. |
+| Antigravity 1.6.4, Vercel FX 0.0.21, codex-acp 2.9.0, GitHub Copilot CLI 1.0.118 | Prompt, native reload and recall of a random marker passed. Copilot also had an empty-session reload failure before the prompt test. |
+| claude-agent-acp 0.114.0, pi-acp 0.0.36 with Pi 1.12.0, OpenCode 2.6.7, Kilo 7.8.32 | Created sessions, advertised commands and reloaded. Prompts needed provider authentication. |
+| Gemini CLI, Qwen Code, Cursor, Cline 3.0.77 and Kiro | Authentication required before a session could be created. |
+| Goose 1.60.2 | Initialized, then returned ACP error -32603 during session creation. |
+| Mistral Vibe 3.1.5 | Session startup timed out after 60 seconds. |
+| Other shortcuts | No live validation yet. |
+
+An earlier pi-acp 0.0.35 probe returned an empty `end_turn` where 0.0.36
+reported an authentication error. Always inspect the result. To check built-in
+names on your own machine, use the opt-in script. It runs in temporary workspaces
+and state directories with normal native settings. It closes each adapter and
+tests reload when advertised. Native history may remain. The second command
+sends up to two potentially billable prompts per harness and verifies the answer.
+
+```sh
+python3 tests/live.py result/bin/pai claude agy fx pi
+python3 tests/live.py --prompt result/bin/pai claude agy fx pi
+```
+
+### Local benchmark
 
 Median wall time in milliseconds from `tests/bench.py` on these machines.
 Socket measurements include connection and JSON handling. The turn cycle includes
@@ -191,12 +261,12 @@ three calls and the mock response. Storage latency affects durable turns.
 
 | Measurement | Apple Silicon | x86-64 Linux |
 | --- | ---: | ---: |
-| CLI startup via `--version` | 3.063 | 0.258 |
-| Warm `pai ls` | 3.131 | 0.258 |
-| Socket list request | 0.055 | 0.017 |
-| Socket send, wait, read | 0.401 | 8.959 |
-| CLI send, wait, read | 9.854 | 9.232 |
-| Idle daemon RSS (KiB) | 4,144 | 3,452 |
+| CLI startup via `--version` | 2.340 | 0.258 |
+| Warm `pai ls` | 2.196 | 0.258 |
+| Socket list request | 0.048 | 0.017 |
+| Socket send, wait, read | 0.362 | 8.959 |
+| CLI send, wait, read | 7.168 | 9.232 |
+| Idle daemon RSS (KiB) | 4,256 | 3,452 |
 
 ## Design references
 
