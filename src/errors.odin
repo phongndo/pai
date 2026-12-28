@@ -40,6 +40,7 @@ Fault :: enum {
 	protocol_error,
 	launch_failed,
 	transport_error,
+	workspace_unavailable,
 	resource_limit,
 	name_conflict,
 	delegation_limit,

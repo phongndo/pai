@@ -28,7 +28,7 @@ let
 in
 stdenv.mkDerivation {
   pname = "pai";
-  version = "0.5.1";
+  version = "0.6.0";
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [

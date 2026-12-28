@@ -15,6 +15,7 @@ import "core:unicode/utf8"
 WIRE :: "5/"
 Request :: struct {
 	name, scope, filter:                   string `json:",omitempty"`,
+	harness:                               string `json:",omitempty"`,
 	driver, fork_id:                       string `json:",omitempty"`,
 	cmd, cwd:                              string,
 	sender, id, turn:                      string `json:",omitempty"`,

@@ -11,6 +11,13 @@ if zmodload -F zsh/net/socket b:zsocket && zmodload -F zsh/stat b:zstat &&
       send|wait|read|stop|ls|--version) ;;
       *) command pai "$@"; return ;;
     esac
+    # Host-qualified selectors need the executable. Ordinary message
+    # text (including paths and slash commands) stays on the fast path.
+    local target=$2
+    [[ $1 == --json ]] && target=$3
+    if [[ $target == */* || ( $verb == (ls|wait) && $* == */* ) ]]; then
+      command pai "$@"; return
+    fi
     # Launch, stdin and discovery need the calling process.
     if [[ $verb == send && ( ${@[(Ie)--resume]} != 0 || ${@[(Ie)--wake]} != 0 || ${@[(Ie)-]} != 0 ) ||
           $verb == ls && ( ${@[(Ie)--installed]} != 0 || ${@[(Ie)--harnesses]} != 0 ) ]]; then

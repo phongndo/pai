@@ -236,6 +236,141 @@ os.execv(sys.executable, [sys.executable, {agent!r}])
     print("offline discovery, named launches, literal argv and custom registrations passed")
 
 
+def remote():
+    # Replace just the SSH binary. Both CLIs, transport frames, daemon,
+    # storage and adapter run for real, with distinct homes and PATHs.
+    previous = env.copy()
+    client, host = root / "client-bin", root / "mini"
+    client.mkdir()
+    host.mkdir()
+    project_path = host / project.name
+    project_path.mkdir()
+    tools = host / "bin"
+    tools.mkdir()
+    (client / "pai").symlink_to(pai)
+    launch = tools / "agy"
+    launch.write_text(f"""#!{sys.executable}
+import os, sys
+assert 'TEST_CLIENT' not in os.environ and sys.argv[1:] == ['acp']
+os.execv(sys.executable, [sys.executable, {agent!r}])
+""")
+    launch.chmod(0o700)
+    transport = client / "ssh"
+    transport.write_text(f"""#!{sys.executable}
+import json, os, subprocess, sys
+from pathlib import Path
+host = Path({str(host)!r})
+assert sys.argv[-4] == '--' and sys.argv[-3] in ('mini', 'user@mini')
+assert sys.argv[-2:] == ['pai', '--remote-v1']
+assert all(s.startswith('-') for s in sys.argv[1:-4])
+assert '-T' in sys.argv and '-oBatchMode=yes' in sys.argv
+data = sys.stdin.buffer.read()
+req = json.loads(data)
+assert 'environment' not in req and b'CLIENT_SHOULD_STAY_LOCAL' not in data
+with (host / 'calls').open('a') as log:
+    print(req['cmd'], file=log)
+if os.getenv('BREAK') == 'down':
+    sys.exit(255)
+run = subprocess.run([{pai!r}, '--remote-v1'], input=data, stdout=subprocess.PIPE, cwd=host,
+    env=dict(PATH=str(host/'bin'), HOME=str(host), PAI_HOME={str(state)!r}))
+if os.getenv('BREAK') == 'lost':
+    sys.exit(255)
+if os.getenv('BREAK') == 'noise':
+    sys.stdout.buffer.write(b'login banner\\n')
+sys.stdout.buffer.write(run.stdout)
+sys.exit(run.returncode)
+""")
+    transport.chmod(0o700)
+    env.update(HOME=str(root), PATH=str(client)+os.pathsep+previous["PATH"],
+               TEST_CLIENT="CLIENT_SHOULD_STAY_LOCAL", PAI_HOME=str(root/"client-state"))
+    try:
+        prefix = ("--host", "mini")
+        for bad in ("-option", "a;echo", "x y", "x@y@z", "a/b", "", "@foo"):
+            call("--host", bad, "ls", code=2)
+        call(*prefix, "install", "agy", code=2)
+        call(*prefix, "hook", "ls", code=2)
+        call(*prefix, "new", "agy", sender="managed", code=1)
+        call("read", "mini/@mine", sender="managed", code=1)
+        call("wait", "mini/@mine", "other/@worker", code=2)
+        call("wait", "mini/@mine", "local", code=2)
+        call(*prefix, "send", "other/@mine", "fail", code=2)
+        assert not (host/"calls").exists()
+        missing = call(*prefix, "--cwd", "missing", "new", "agy", code=3)
+        assert missing["error"]["code"] == "workspace_unavailable"
+        assert not (host/"missing").exists() and not state.exists()
+        installed = call(*prefix, "ls", "--installed")["harnesses"]
+        assert [h["name"] for h in installed] == ["agy"]
+        assert not state.exists()
+        args = ("new", *prefix, "--name", "mine", "--key", "create", "agy")
+        opened = call(*args)
+        sid = opened["id"]
+        assert sid.startswith("mini/") and opened["host"] == "mini"
+        assert opened["native"] == "native-" + sid.split("/")[1]
+        assert call(*args)["id"] == sid
+        assert call(*prefix, "ls")["sessions"][0]["id"] == sid
+        assert call(*prefix, "ls", "--health")["workers"][0]["id"] == sid
+        assert call("read", "mini/@mine", "--capabilities")["id"] == sid
+        # A lost reply cannot cause automatic failover or a dispatch retry.
+        message = "line 1\n' $(touch bad) $HOME ; 派 */../\n"
+        attempt = ("send", sid, "--key", "job", "-")
+        env["BREAK"] = "lost"
+        assert call(*attempt, stdin=message, code=1)["error"]["code"] == "delivery_uncertain"
+        env.pop("BREAK")
+        ref = call(*attempt, stdin=message)["ref"]
+        assert ref.startswith(sid+":") and wait(ref)["status"] == "done"
+        row = read(ref)
+        assert row["result"] == "echo "+message and row["ref"] == ref
+        assert not (project_path/"bad").exists()
+        events = call("read", sid, "--events")["events"]
+        assert sum(e["kind"] == "running" for e in events) == 1
+        assert all(e["id"] == sid for e in events)
+        assert call("read", ref, "--packet")["source"] == ref
+        child = call("new", "--parent", sid, "--from", ref, "agy")
+        wait(child["ref"])
+        assert child["parent"] == sid and call("ls", "--children", sid)["sessions"][0]["id"] == child["id"]
+        call("stop", child["id"], "--close")
+        held, queued = send(sid, "hold"), send(sid, "next")
+        assert call("read", sid, "--queue")["refs"] == [queued]
+        assert call("wait", held, "--timeout", "1", code=4)["error"]["code"] == "wait_timeout"
+        call("stop", held)
+        assert wait(held, 5)["status"] == "cancelled"
+        assert call("wait", queued, "--result")["result"] == "echo next"
+        permission = send(sid, "permission")
+        ticket = wait(permission, 6)
+        assert ticket["ref"] == permission
+        call("send", sid, "--select", ticket["ticket"], "reject_once")
+        wait(permission)
+        assert len(call("wait", send(sid,"large"), "--result")["result"]) == 786432
+        call("stop", sid, "--close")
+        assert call("send", sid, "--resume")["native"] == opened["native"]
+        call("stop", sid, "--close")
+        for failure in ("down","noise"):
+            env["BREAK"] = failure
+            assert call("read", ref, code=1)["error"]["code"] == "transport_error"
+        env.pop("BREAK")
+        other = host / "new dir ' ; $(touch oops)"
+        other.mkdir()
+        for path in (str(other), "~/"+other.name, other.name):
+            assert not call("--host", "user@mini", "--cwd", path, "ls")["sessions"]
+        assert not (host/"oops").exists()
+        assert not Path(env["PAI_HOME"]).exists()
+        # A loaded Zsh must route remote selectors even with a live local socket.
+        result = subprocess.check_output(["zsh","-fc",'''
+            set -eu
+            eval "$(pai --shell zsh)"
+            pai ls >/dev/null
+            pai --json read "$1"
+        ''', "test", ref], env={**env, "PAI_SESSION":""}, cwd=project, timeout=10)
+        assert json.loads(result)["turns"][0]["ref"] == ref
+        print("remote placement, host-qualified receipts, isolated workspaces, failures and recovery passed")
+    finally:
+        lock = Path(env["PAI_HOME"])/"daemon.lock"
+        if lock.exists():
+            os.kill(int(lock.read_text()), signal.SIGTERM)
+        env.clear()
+        env.update(previous)
+
+
 def shell():
     # Exercise the installed integration, including the cold executable path.
     bindir = root / "bin"
@@ -614,7 +749,7 @@ def drivers():
 
 
 def run():
-    assert call("--version")["version"] == "0.5.1"
+    assert call("--version")["version"] == "0.6.0"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
         assert all(r["sessions"] == [] for r in pool.map(lambda _: call("ls"), range(12)))
@@ -1430,6 +1565,9 @@ with tempfile.TemporaryDirectory() as tmp:
     project.mkdir()
     env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
     try:
+        state = root / "remote-state"
+        remote()
+        kill()
         state = root / "coord"
         env["PAI_HOME"] = str(state)
         integrations()

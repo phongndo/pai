@@ -7,9 +7,12 @@ import "core:os"
 import "core:strings"
 import p "core:sys/posix"
 
-VERSION :: "0.5.1"
+VERSION :: "0.6.0"
 VERSION_JSON :: `{"schema_version":1,"version":"` + VERSION + `"}`
-HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
+HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the current directory
+  --host HOST                     run on an SSH host with Pai and a matching checkout
+  --cwd DIR                       remote path, absolute or relative to its home
+  new --host HOST NAME            returns HOST/ID for send, wait, read and stop
   new [--name NAME] [--objective TEXT] [--key KEY] [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
   new codex --fork ID              branch a whole native Codex thread
   new [options] -- PROGRAM [ARG ...]   custom ACP command
@@ -278,18 +281,13 @@ parse :: proc(
 			}
 			r.driver = "native"
 		}
-		if harness != "" {
-			r.args, r.driver = launch_args(harness, r.args, r.driver)
-		} else {
+		r.harness = harness
+		if harness == "" {
 			if r.driver == "native" {return {}, "native driver requires a named harness", false}
+			if len(r.args) ==
+			   0 {return {}, "use pai new NAME or pai new -- PROGRAM [ARG ...]", false}
 			r.driver = "acp"
 		}
-		if r.driver != "acp" &&
-		   (strings.has_prefix(r.model, "-") || strings.has_prefix(r.effort, "-")) {
-			return {}, "invalid native model or effort", false
-		}
-		if len(r.args) == 0 {return {}, "use pai new NAME or pai new -- PROGRAM [ARG ...]", false}
-		r.args[0] = resolve(r.args[0], r.cwd)
 		if r.parent == "" {r.parent = r.sender}
 		if r.source != "" {
 			if !valid_ref(r.source, true) {return {}, "--from requires an explicit ID:TURN", false}
@@ -324,10 +322,8 @@ parse :: proc(
 	case:
 		return {}, "unknown command, see pai --help", false
 	}
-	if r.cmd == "new" || r.mode == "--resume" || r.mode == "--wake" {
-		if !local {return {}, "launch requires the executable", false}
-		r.environment = os.environ(context.allocator) or_else nil
-		if r.environment == nil {return {}, "unable to read process environment", false}
+	if !local && (r.mode == "--resume" || r.mode == "--wake") {
+		return {}, "launch requires the executable", false
 	}
 	return r, "", true
 }
@@ -364,6 +360,19 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 			fmt.sbprintln(&out, str(data["ref"]), str(data["status"]), str(data["reason"]))
 		}
 	case "ls":
+		if "harnesses" in data {
+			for item in arr(data["harnesses"]) {
+				h := obj(item)
+				fmt.sbprintln(
+					&out,
+					str(h["name"]),
+					"found" if (h["installed"].(bool) or_else false) else "missing",
+					str(h["driver"]),
+					encode(h["argv"]),
+				)
+			}
+			return strings.to_string(out)
+		}
 		if "external" in data {
 			for item in arr(data["external"]) {s := obj(item); fmt.sbprintln(&out, str(s["id"]), str(s["harness"]), str(s["last_event"]), str(s["seen"]))}
 			return strings.to_string(out)
@@ -395,12 +404,53 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 	return strings.to_string(out)
 }
 
+// Resolve launch commands and collect the environment only on the
+// machine that will actually run the harness.
+execute_here :: proc(request: Request) {
+	r := request
+	if r.cmd == "new" {
+		if r.harness != "" {
+			r.args, r.driver = launch_args(r.harness, r.args, r.driver)
+			r.harness = ""
+		}
+		if r.driver != "acp" &&
+		   (strings.has_prefix(r.model, "-") || strings.has_prefix(r.effort, "-")) {
+			die("invalid native model or effort")
+		}
+		if len(r.args) == 0 {die("missing launch command")}
+		r.args[0] = resolve(r.args[0], r.cwd)
+	}
+	if r.cmd == "new" || r.mode == "--resume" || r.mode == "--wake" {
+		r.environment = os.environ(context.allocator) or_else nil
+		if r.environment == nil {die("unable to read process environment")}
+	}
+	if r.cmd == "ls" && r.mode != "" && r.mode != "--health" {
+		list_harnesses(r.mode == "--installed")
+		return
+	}
+	code, payload := call_daemon(r)
+	if machine {fmt.println(payload); os.exit(code)}
+	print_reply(r.cmd, obj(decode(payload)), code)
+}
+
+print_reply :: proc(cmd: string, data: Obj, code: int) -> ! {
+	if machine {
+		fmt.println(encode(data))
+	} else {
+		output := render(cmd, data, code)
+		if code == 0 {fmt.print(output)} else {fmt.eprint(output)}
+	}
+	os.exit(code)
+}
+
 cli :: proc(argv: []string) {
 	args := argv
-	if len(args) > 0 && args[0] == "--json" {
-		machine = true
-		args = args[1:]
-	}
+	if len(args) == 1 && args[0] == "--remote-v1" {serve_remote(); return}
+	if len(args) > 0 && args[0] == "--json" {machine = true; args = args[1:]}
+	host, directory := remote_options(&args)
+	if host != "" &&
+	   (len(args) == 0 ||
+			   !remote_verb(args[0])) {die("expected new, send, wait, read, stop or ls")}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		if machine {
 			fmt.println(
@@ -460,14 +510,8 @@ cli :: proc(argv: []string) {
 		r, why, ok = parse(args, cwd, env("PAI_SESSION"), &machine, true)
 		if !ok {die(why)}
 	}
-	if r.cmd == "ls" && r.mode != "" && r.mode != "--health" {
-		list_harnesses(r.mode == "--installed")
-		return
+	if target := destination(&r, host); target != "" {
+		call_remote(target, directory, r)
 	}
-	code, payload := call_daemon(r)
-	if machine {fmt.println(payload)} else {
-		output := render(r.cmd, obj(decode(payload)), code)
-		if code == 0 {fmt.print(output)} else {fmt.eprint(output)}
-	}
-	os.exit(code)
+	execute_here(r)
 }
