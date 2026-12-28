@@ -115,32 +115,58 @@ list_sessions :: proc(c: ^Client, r: Request) {
 	reply(c, Obj{"sessions" = sessions})
 }
 
-// Reject a cycle only when every remaining wait-any target is blocked
-// behind the sender. Timeouts still bound waits on external dependencies.
-wait_cycle :: proc(sender: string, refs: []string) -> bool {
-	// Compute the dependency closure iteratively. A diamond of wait-any
-	// paths must not cause exponential recursion or consume the C stack.
-	blocked := map[string]bool {
-		sender = true,
-	}
-	depends :: proc(ids: []string, blocked: map[string]bool) -> bool {
-		for ref in ids {id, _ := ref_parts(ref); if !blocked[id] {return false}}
-		return true
-	}
-	for !depends(refs, blocked) {
-		size := len(blocked)
-		for peer in peers {
-			client, ok := peer.(^Client)
-			if !ok {continue}
-			w, waiting := client.state.(Waiting)
-			if waiting &&
-			   w.sender != "" &&
-			   !blocked[w.sender] &&
-			   depends(w.refs[:], blocked) {blocked[w.sender] = true}
+// The incoming wait is already registered. Start with all pending
+// calls, then remove each wait that has ANY way out. A turn becomes
+// independent when its last blocking call is gone. Anything left is
+// closed under waiting, even if no single edge is an obvious cycle.
+wait_cycle :: proc(caller: int) -> bool {
+	running: map[string]int
+	pending: map[int]int
+	waits: [dynamic]Waiting
+	for peer in peers {
+		switch x in peer {
+		case ^Agent:
+			if work := active(x); work != nil {running[x.sid] = work.turn}
+		case ^Client:
+			w, ok := x.state.(Waiting)
+			if !ok || w.caller_turn == 0 {continue}
+			// Another peer may already have completed in this poll batch.
+			if len(dirty) > 0 {
+				wake(x)
+				if _, still_waiting := x.state.(Waiting); !still_waiting {continue}
+			}
+			append(&waits, w)
+			pending[w.caller_turn] += 1
 		}
-		if size == len(blocked) {return false}
 	}
-	return true
+
+	// Unsettled references include queued turns. FIFO makes each depend
+	// on the current head of its mailbox. Turn IDs are globally unique.
+	dependents: map[int][dynamic]int
+	ready: [dynamic]int
+	for w, i in waits {
+		for ref in w.refs {
+			id, _ := ref_parts(ref)
+			head := running[id]
+			if pending[head] == 0 {
+				append(&ready, i)
+				break
+			}
+			_, indices, _, _ := map_entry(&dependents, head)
+			append(indices, i)
+		}
+	}
+	// Operate on the local snapshot only. Each dependency is visited
+	// at most once and this check adds no persistent waiter index.
+	for len(ready) > 0 {
+		index := pop(&ready)
+		turn := waits[index].caller_turn
+		if turn == 0 {continue}
+		waits[index].caller_turn = 0
+		pending[turn] -= 1
+		if pending[turn] == 0 {append(&ready, ..dependents[turn][:])}
+	}
+	return pending[caller] > 0
 }
 
 known_topic :: proc(s: string) -> bool {

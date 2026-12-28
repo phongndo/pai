@@ -236,7 +236,6 @@ wait_turns :: proc(c: ^Client, r: Request) {
 	}
 	if r.mode != "" && r.mode != "--result" {fail(c, "invalid wait mode", 2); return}
 	c.state = Waiting {
-		sender   = keep(r.sender),
 		operator = r.sender == "",
 		result   = r.mode == "--result",
 		refs     = make([dynamic]string, 0, len(r.args), heap),
@@ -264,14 +263,16 @@ wait_turns :: proc(c: ^Client, r: Request) {
 		if t == nil {fail(c, "unknown turn", 3, .turn_not_found); return}
 		append(&w.refs, keep(t["ref"]))
 	}
-	wake(c, true)
-	if live, ok := c.state.(Waiting); ok && r.sender != "" {
-		if a := agent(r.sender); a != nil && active(a) != nil {
-			if wait_cycle(
-				r.sender,
-				live.refs[:],
-			) {fail(c, "wait would depend on the caller's own turn", 1, .wait_cycle)}
+	// Pin the caller as well as the targets. A child process can outlive
+	// the turn that launched it, even on a still-connected session.
+	if r.sender != "" {
+		if x := agent(r.sender); x != nil {
+			if work := active(x); work != nil {w.caller_turn = work.turn}
 		}
+	}
+	wake(c, true)
+	if live, ok := c.state.(Waiting); ok && live.caller_turn != 0 && wait_cycle(live.caller_turn) {
+		fail(c, "wait would leave a group of turns waiting on each other", 1, .wait_cycle)
 	}
 }
 

@@ -34,7 +34,7 @@ Starting :: struct {
 	sid, ref: string,
 }
 Waiting :: struct {
-	sender:           string,
+	caller_turn:      int,
 	refs:             [dynamic]string,
 	operator, result: bool,
 	deadline:         int,
@@ -242,7 +242,6 @@ release_wait :: proc(c: ^Client) {
 		delete(s.filter, heap)
 		delete(s.sid, heap)
 	case Waiting:
-		delete(s.sender, heap)
 		for ref in s.refs {delete(ref, heap)}
 		delete(s.refs)
 	case Reading, Releasing, Writing, nil:

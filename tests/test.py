@@ -1168,6 +1168,67 @@ with open("hook-output", "a") as f:
     print("ordered asynchronous hooks, timeouts, script changes, recovery and recursion guards passed")
 
 
+def wait_graph():
+    a, b, c, d = [new() for _ in range(4)]
+    aa, bb, cc, dd = [send(s, "hold") for s in (a, b, c, d)]
+    # Admit blockers in order on the actual IPC path. A second connection
+    # behind each request serves as an accept barrier, without timing sleeps.
+    def blocked(sender, *refs):
+        sock = socket.socket(socket.AF_UNIX)
+        sock.settimeout(5)
+        here = Path.cwd()
+        try:
+            os.chdir(state)
+            sock.connect("pai.sock")
+        finally:
+            os.chdir(here)
+        request = dict(cmd="5/wait", cwd=str(project.resolve()), sender=sender,
+                       args=refs, timeout=8, limit=1)
+        sock.sendall(json.dumps(request).encode() + b"\n")
+        call("ls")
+        return sock
+
+    def cancelled(sock, ref):
+        line = sock.makefile("rb").readline()
+        assert line[:1] == b"5" and json.loads(line[1:])["ref"] == ref, line
+
+    def cycle(sender, *refs):
+        result = call("wait", *refs, "--timeout", "2", sender=sender, code=1)
+        assert result["error"]["code"] == "wait_cycle"
+
+    cycle(a, aa)
+    queued = send(a, "queued behind A")
+    with blocked(a, bb, cc) as first, blocked(b, aa) as second:
+        cycle(c, aa)
+        cycle(c, bb)
+        cycle(c, queued)
+        cycle(c, aa, bb)
+        # D is independent. Either target can wake C, so this must be allowed.
+        with blocked(c, aa, dd) as third:
+            cycle(d, bb)
+            call("stop", dd)
+            cancelled(third, dd)
+        # The original graph breaks once C finishes.
+        call("stop", cc)
+        cancelled(first, cc)
+        call("stop", aa)
+        cancelled(second, aa)
+    wait(queued)
+    # A request that outlives its caller cannot block the next turn.
+    previous = send(a, "hold")
+    with blocked(a, bb) as orphan:
+        call("stop", previous)
+        wait(previous, 5)
+        current = send(a, "hold")
+        with blocked(b, current) as valid:
+            cycle(a, bb)
+            call("stop", current)
+            cancelled(valid, current)
+        call("stop", bb)
+        cancelled(orphan, bb)
+    print("closed wait-any cycles, queued dependencies, independent exits and stale callers passed")
+
+
 def coordination():
     state.mkdir(mode=0o700)
     (state/"limits.json").write_text('{"max_depth":1,"descendants":2}')
@@ -1240,6 +1301,10 @@ with tempfile.TemporaryDirectory() as tmp:
         state = root / "hooks"
         env["PAI_HOME"] = str(state)
         hooks()
+        kill()
+        state = root / "wait-graph"
+        env["PAI_HOME"] = str(state)
+        wait_graph()
         kill()
         state = root / "coordination"
         env["PAI_HOME"] = str(state)
