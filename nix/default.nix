@@ -2,12 +2,28 @@
 let
   each =
     f:
-    nixpkgs.lib.genAttrs [
-      "aarch64-darwin"
-      "x86_64-darwin"
-      "x86_64-linux"
-      "aarch64-linux"
-    ] (system: f (if system == "x86_64-darwin" then intel else nixpkgs).legacyPackages.${system});
+    nixpkgs.lib.genAttrs
+      [
+        "aarch64-darwin"
+        "x86_64-darwin"
+        "x86_64-linux"
+        "aarch64-linux"
+      ]
+      (
+        system:
+        f (
+          if system == "x86_64-darwin" then
+            # 26.05 still supports Intel Macs. Its LLVM 18 runtime fails against
+            # the pinned Apple SDK, so build Odin with the default LLVM instead.
+            intel.legacyPackages.${system}.extend (
+              _: prev: {
+                odin = prev.odin.override { llvmPackages_18 = prev.llvmPackages; };
+              }
+            )
+          else
+            nixpkgs.legacyPackages.${system}
+        )
+      );
 
   package = pkgs: pkgs.callPackage ./package.nix { };
 in
