@@ -7,6 +7,7 @@ import "core:fmt"
 // is safe. It never authorizes replaying a dispatched prompt.
 Fault :: enum {
 	none,
+	skill_conflict,
 	invalid_request,
 	daemon_incompatible,
 	harness_not_found,

@@ -21,6 +21,8 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   ls                               list sessions
   ls --harnesses [--installed]      show known launch commands
+  install skill [TARGET ...] [--list | --dry-run]   set up the Pai skill
+  uninstall skill [TARGET ...] [--dry-run]         undo setup
   --shell zsh                      print the optional shell integration
 Use --json before the command. For --packet or --from, optionally supply
 --objective, --decisions, --artifacts and --open with short text values.`
@@ -290,6 +292,7 @@ cli :: proc(argv: []string) {
 		fmt.print(#load("pai.zsh", string))
 		return
 	}
+	if args[0] == "install" || args[0] == "uninstall" {skill_cli(args); return}
 	cwd := os.getwd(context.allocator) or_else ""
 	if cwd == "" {die("working directory unavailable")}
 	r, why, ok := parse(args, cwd, env("PAI_SESSION"), &machine, true)

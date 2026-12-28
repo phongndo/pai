@@ -91,6 +91,41 @@ def kill():
             time.sleep(0.01)
 
 
+def skills():
+    home = root / "skill-home"
+    home.mkdir()
+    previous = env.copy()
+    for key in ("CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"):
+        env.pop(key, None)
+    env["HOME"] = str(home)
+    try:
+        call("install", "skill", code=2)
+        call("install", "skill", "codex", "typo", code=2)
+        assert call("install", "skill", "--list")["dry_run"]
+        assert call("install", "skill", "--dry-run", "codex")["targets"][0]["status"] == "would_install"
+        assert not list(home.iterdir())
+        rows = call("install", "skill", "codex", "pi", "claude", "agy")["targets"]
+        files = {r["target"]: Path(r["path"]) for r in rows}
+        assert all(f.read_text().startswith("---\nname: pai") for f in files.values())
+        assert not (home / ".agents").exists()
+        other = files["claude"].with_name("notes")
+        other.write_text("keep")
+        call("install", "skill", "claude")
+        call("uninstall", "skill", "claude")
+        call("uninstall", "skill", "claude")
+        assert not files["claude"].exists() and files["codex"].exists() and other.read_text() == "keep"
+        files["pi"].write_text(files["pi"].read_text() + "edited")
+        files["claude"].symlink_to(files["codex"])
+        (home / ".agents").symlink_to(home / ".codex")
+        for op in ("install", "uninstall"):
+            bad = call(op, "skill", "pi", "claude", "shared", code=1)
+            assert all(t["status"] == "conflict" for t in bad["targets"])
+        assert files["pi"].read_text().endswith("edited") and files["codex"].is_file()
+    finally:
+        env.clear()
+        env.update(previous)
+
+
 def harnesses():
     # Only mock executables are on PATH. Resolving the catalog must not run
     # them, create a daemon, consult project config or download anything.
@@ -680,6 +715,7 @@ with tempfile.TemporaryDirectory() as tmp:
     project.mkdir()
     env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
     try:
+        skills()
         run()
         contracts()
         kill()

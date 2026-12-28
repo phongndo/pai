@@ -29,7 +29,14 @@ in
 stdenv.mkDerivation {
   pname = "pai";
   version = "0.2.1";
-  src = ../src;
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../src
+      ../skills/pai/SKILL.md
+    ];
+  };
+  postUnpack = "sourceRoot=$sourceRoot/src";
   nativeBuildInputs = [ odin ];
   # Keep diagnostic filenames without storing build directories or a
   # runtime reference to the compiler's standard library.
