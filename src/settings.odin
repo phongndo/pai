@@ -185,7 +185,7 @@ configure_session :: proc(
 
 connected :: proc(s: Row) -> bool {
 	switch s["status"] {
-	case "idle", "running", "permission", "cancelling":
+	case "idle", "running", "permission", "question", "cancelling":
 		return true
 	}
 	return false
@@ -245,6 +245,9 @@ capabilities :: proc(s: Row) -> Obj {
 		"permissions" = "native_policy" if s["driver"] == "pi" else "operator_once",
 		"usage_events" = "unsupported" if s["driver"] == "acp" else "supported",
 		"fork" = "supported" if s["driver"] == "codex" && resume == "supported" else "unsupported",
-		"steer" = "unsupported",
+		"steer" = "supported" if live && s["driver"] == "codex" else "unsupported",
+		"compact" = "supported" if live && (s["driver"] == "codex" || s["driver"] == "pi") else "unsupported",
+		"context_usage" = "reported" if one("select 1 from events where id=? and kind='context' limit 1", s["id"]) != nil else "unknown",
+		"questions" = "single_choice" if live && s["driver"] != "acp" else "unsupported",
 	}
 }

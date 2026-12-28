@@ -15,12 +15,15 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
   send ID [--key KEY] --notify TEXT   record an event without running the harness
+  send ID:TURN --steer TEXT        direct a running native Codex turn
+  send ID [--key KEY] --compact    compact an idle Codex or Pi session
+  send ID --answer TICKET PICKS    answer questions by option number (1,2)
   send ID --select TICKET OPTION   answer a permission request
   send ID --resume                 load a disconnected session
   wait ID[:TURN] ... [--result] [--timeout SECONDS]   first completion or blocker
   wait ID --after SEQ [--timeout SECONDS]   next 1..50 events, oldest first
   wait ID --commands [--timeout SECONDS]   wait for command discovery
-  read ID[:TURN] [--limit N | --queue | --capabilities | --commands | --config | --events | --packet]
+  read ID[:TURN] [--limit N | --queue | --context | --capabilities | --commands | --config | --events | --packet]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   stop ID --prune KEEP             prune older settled turns after closing
   ls [--health]                    list sessions or check workers and limits
@@ -68,7 +71,7 @@ parse :: proc(
 	if r.cmd == "send" || r.cmd == "read" || r.cmd == "stop" {
 		r.id, r.turn = ref_parts(take(&a) or_return)
 		if !valid_ref(args[1]) {return {}, "invalid session reference", false}
-		if r.cmd == "send" && r.turn != "" {return {}, "send takes a session ID", false}
+
 	}
 	harness := ""
 	refs: [dynamic]string
@@ -158,14 +161,14 @@ parse :: proc(
 				r.key = take(&a) or_return
 				if len(r.key) < 1 ||
 				   len(r.key) > 128 {return {}, "key must be 1..128 bytes", false}
-			case "--notify":
+			case "--notify", "--steer":
 				r.mode = flag
 				r.message = take(&a) or_return
-			case "--select":
+			case "--select", "--answer":
 				r.mode = flag
 				r.ticket = take(&a) or_return
 				r.option = take(&a) or_return
-			case "--resume":
+			case "--resume", "--compact":
 				r.mode = flag
 			case "-":
 				if !local {return {}, "stdin requires the executable", false}
@@ -216,6 +219,7 @@ parse :: proc(
 			} else if r.mode == "" &&
 			   (flag == "--commands" ||
 					   flag == "--queue" ||
+					   flag == "--context" ||
 					   flag == "--capabilities" ||
 					   flag == "--config" ||
 					   flag == "--events" ||
@@ -261,7 +265,11 @@ parse :: proc(
 	case "send":
 		if r.mode != "" &&
 		   r.mode != "--notify" &&
+		   r.mode != "--compact" &&
 		   r.key != "" {return {}, "--key requires a message", false}
+		if (r.turn != "") !=
+		   (r.mode ==
+				   "--steer") {return {}, "only --steer takes and requires an exact turn", false}
 		if r.mode == "" && !valid_message(r.message) {
 			return {}, "message must be 1..65536 bytes of UTF-8 text without NUL", false
 		}

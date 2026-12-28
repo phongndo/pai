@@ -158,13 +158,15 @@ native_ready :: proc(x: ^Agent, meta: Obj, models, levels: Arr, resume := true) 
 	commit_mailbox(x)
 }
 
-native_prompt :: proc(x: ^Agent, text: string) {
+native_prompt :: proc(x: ^Agent, text: string, compact: bool) {
 	w := active(x)
 	switch x.driver {
 	case .codex:
 		w.progress = Codex_Work {
+			compact  = compact,
 			deadline = ms() + 60000,
 		}
+		if compact {request(x, "thread/compact/start", Obj{"threadId" = x.native}); return}
 		request(
 			x,
 			"turn/start",
@@ -188,8 +190,10 @@ native_prompt :: proc(x: ^Agent, text: string) {
 		)
 	case .pi:
 		w.progress = Pi_Work {
+			compact  = compact,
 			deadline = ms() + 60000,
 		}
+		if compact {pi_request(x, "compact"); return}
 		pi_request(x, "prompt", text)
 	case .acp:
 		unreachable()

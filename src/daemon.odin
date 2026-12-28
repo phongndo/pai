@@ -102,6 +102,13 @@ Agent :: struct {
 	rpc:         int,
 	protocol:    int,
 	driver:      Driver,
+	account:     enum {
+		Unknown,
+		Present,
+		Required,
+		Optional,
+	},
+	stats_turn:  int,
 	state:       union {
 		Initializing,
 		Opening,

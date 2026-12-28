@@ -4,9 +4,11 @@ package pai
 import "core:strings"
 
 Codex_Work :: struct {
-	id:       string,
-	ack:      bool,
-	deadline: int,
+	id:        string,
+	compact:   bool,
+	steer_seq: int,
+	ack:       bool,
+	deadline:  int,
 }
 
 codex_open :: proc(x: ^Agent, res: Obj) {
@@ -63,7 +65,12 @@ codex_open :: proc(x: ^Agent, res: Obj) {
 			"effort" = res["reasoningEffort"],
 			"resume" = !(thread["ephemeral"].(bool) or_else false),
 		}
-		if native_stage(x, meta, .Model) {request(x, "model/list", Obj{"limit" = i64(100)})}
+		if native_stage(
+			x,
+			meta,
+			.Model,
+		) {write_line(&x.io, encode(Obj{"id" = "pai-account", "method" = "account/read", "params" = Obj{"refreshToken" = false}}))
+			request(x, "model/list", Obj{"limit" = i64(100)})}
 		return
 	}
 	meta := obj(decode(strings.clone(s.snapshot)))
@@ -95,6 +102,7 @@ codex_turn_id :: proc(x: ^Agent, id: string) -> bool {
 	if !valid_selection(id) || (w.id != "" && id != w.id) {
 		disconnect(x, "conflicting Codex turn identity"); return false
 	}
+	if w.ack {w.deadline = 0}
 	if w.id == "" {
 		w.id = keep(id)
 		if _, stopping := x.state.(Cancelling); stopping {native_cancel(x)}
@@ -121,6 +129,11 @@ codex_item :: proc(x: ^Agent, item: Obj, ended: bool) {
 codex_done :: proc(x: ^Agent, t: Obj) {
 	switch str(t["status"]) {
 	case "completed":
+		if active(x).progress.(Codex_Work).compact {
+			event(x.sid, dec(active(x).turn), "context", "compacted")
+			complete(x, {.done, "compacted", ""})
+			return
+		}
 		complete(x, {.done, "end_turn", ""})
 	case "interrupted":
 		complete(x, {.cancelled, "cancelled", ""})
@@ -144,6 +157,12 @@ codex_done :: proc(x: ^Agent, t: Obj) {
 codex_receive :: proc(x: ^Agent, m: Obj) {
 	method := str(m["method"])
 	if method == "" {
+		if tag := str(m["id"]); tag == "pai-account" {
+			res := obj(m["result"])
+			if obj(res["account"]) !=
+			   nil {x.account = .Present} else if required, ok := res["requiresOpenaiAuth"].(bool); ok {x.account = .Required if required else .Optional}
+			return
+		} else if strings.has_prefix(tag, "steer-") {steer_reply(x, tag, m); return}
 		id, ok := m["id"].(i64)
 		if ok && id < 0 && id >= -i64(x.rpc) {return} 	// Interrupt receipt is not completion.
 		if !ok || id != i64(x.rpc) || ("result" in m) == ("error" in m) {
@@ -166,6 +185,14 @@ codex_receive :: proc(x: ^Agent, m: Obj) {
 		}
 		res := obj(m["result"])
 		if w == nil {codex_open(x, res); return}
+		if w.progress.(Codex_Work).compact {
+			if _, valid := m["result"].(Obj);
+			   !valid {disconnect(x, "malformed compact acknowledgement"); return}
+			t := &w.progress.(Codex_Work)
+			t.ack = true
+			if t.id != "" {t.deadline = 0}
+			return
+		}
 		if codex_turn_id(
 			x,
 			str(obj(res["turn"])["id"]),
@@ -176,6 +203,18 @@ codex_receive :: proc(x: ^Agent, m: Obj) {
 	w := active(x)
 	own := x.native != "" && str(p["threadId"]) == x.native
 	if "id" in m {
+		if method == "item/tool/requestUserInput" {
+			ask(
+				x,
+				m["id"],
+				p,
+				own &&
+				w != nil &&
+				w.progress.(Codex_Work).id != "" &&
+				str(p["turnId"]) == w.progress.(Codex_Work).id,
+			)
+			return
+		}
 		if method == "item/commandExecution/requestApproval" ||
 		   method == "item/fileChange/requestApproval" {
 			if !own ||
@@ -216,7 +255,9 @@ codex_receive :: proc(x: ^Agent, m: Obj) {
 	t := w.progress.(Codex_Work)
 	if method == "turn/completed" {
 		turn := obj(p["turn"])
-		if !t.ack || t.id != str(turn["id"]) {disconnect(x, "unmatched Codex completion"); return}
+		if !t.ack ||
+		   t.id == "" ||
+		   t.id != str(turn["id"]) {disconnect(x, "unmatched Codex completion"); return}
 		codex_done(x, turn)
 		return
 	}
@@ -225,7 +266,9 @@ codex_receive :: proc(x: ^Agent, m: Obj) {
 	case "item/started", "item/completed":
 		codex_item(x, obj(p["item"]), method == "item/completed")
 	case "thread/tokenUsage/updated":
-		usage := obj(obj(p["tokenUsage"])["total"])
+		tokens := obj(p["tokenUsage"])
+		context_report(x, w.turn, obj(tokens["last"])["totalTokens"], tokens["modelContextWindow"])
+		usage := obj(tokens["total"])
 		native_usage(x, usage["inputTokens"], usage["outputTokens"], "thread")
 	case "turn/plan/updated":
 		items := make(Arr)
@@ -235,4 +278,63 @@ codex_receive :: proc(x: ^Agent, m: Obj) {
 		}
 		event(x.sid, dec(w.turn), "plan_update", "", encode(plan_progress(Obj{"entries" = items})))
 	}
+}
+
+// A steer is a side request scoped to an already acknowledged turn.
+// Its event sequence doubles as the RPC correlation ID. Never retry it.
+steer :: proc(c: ^Client, x: ^Agent, r: Request) {
+	if r.turn == "" ||
+	   !valid_message(r.message) ||
+	   len(r.message) > 4096 ||
+	   r.key != "" ||
+	   r.ticket != "" ||
+	   r.option != "" ||
+	   command_name(r.message) != "" {
+		fail(c, "steering requires an exact turn and 1..4096 bytes of plain text", 2); return
+	}
+	if x == nil {fail(c, "session offline", 1, .session_offline); return}
+	if x.driver !=
+	   .codex {fail(c, "driver cannot target an exact turn", 1, .driver_unsupported); return}
+	w, running := x.state.(Running)
+	if !running || w.turn != num(r.turn) {fail(c, "turn not active", 3, .turn_not_active); return}
+	t := &active(x).progress.(Codex_Work)
+	if t.compact ||
+	   !t.ack ||
+	   t.id == "" ||
+	   t.steer_seq != 0 ||
+	   one("select ticket from pending where id=?", x.sid) != nil {
+		fail(c, "turn not ready for steering", 1, .session_busy); return
+	}
+	event(x.sid, r.turn, "steer_requested", r.message, encode(Obj{"sender" = r.sender}))
+	seq := one("select last_insert_rowid() seq")["seq"]
+	t.steer_seq = num(seq)
+	write_line(
+		&x.io,
+		encode(
+			Obj {
+				"id" = cat("steer-", seq),
+				"method" = "turn/steer",
+				"params" = Obj {
+					"threadId" = x.native,
+					"expectedTurnId" = t.id,
+					"input" = Arr {
+						Obj{"type" = "text", "text" = r.message, "text_elements" = Arr{}},
+					},
+				},
+			},
+		),
+	)
+	reply(c, Obj{"status" = "steer_requested", "ref" = cat(x.sid, ":", r.turn), "seq" = seq})
+}
+
+steer_reply :: proc(x: ^Agent, tag: string, m: Obj) {
+	w := active(x)
+	if w == nil {return}
+	t := &w.progress.(Codex_Work)
+	if t.steer_seq == 0 || tag != cat("steer-", dec(t.steer_seq)) {return}
+	kind := "steer_uncertain"
+	if "error" in m && !("result" in m) {kind = "steer_failed"}
+	if !("error" in m) && str(obj(m["result"])["turnId"]) == t.id {kind = "steered"}
+	event(x.sid, dec(w.turn), kind, dec(t.steer_seq))
+	t.steer_seq = 0
 }

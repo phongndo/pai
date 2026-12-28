@@ -113,7 +113,7 @@ open_store :: proc() {
 		create table if not exists notices(id text, sender text, key text, seq integer, primary key(id,sender,key));
         create index if not exists by_turn on events(id,turn);
         create index if not exists timeline on events(id,seq);
-		create temp table pending(ticket integer primary key, id text not null, turn integer not null, rpc text not null, params text not null, unique(id,rpc));
+		create temp table pending(ticket integer primary key, id text not null, turn integer not null, rpc text not null, params text not null, kind text not null, unique(id,rpc));
 		create unique index if not exists one_active on turns(id)
 			where status in ('running','cancelling');
 		-- Persistent guards also apply to databases made by older Pai builds.
@@ -139,6 +139,11 @@ open_store :: proc() {
 		query("alter table sessions add column protocol integer default 0")
 		query("alter table turns add column failure text default ''")
 		query("alter table events add column data text default ''")
+	}
+	if one("select name from pragma_table_info('turns') where name='kind'") == nil {
+		query(
+			"alter table turns add column kind text not null default 'prompt' check(kind in ('prompt','compact'))",
+		)
 	}
 	if one("select name from pragma_table_info('turns') where name='pruned'") == nil {
 		query("alter table turns add column pruned text not null default ''")
@@ -194,7 +199,7 @@ open_store :: proc() {
 			select s.rowid created,s.id,s.native,s.parent,s.fork_id,s.cwd,s.program,s.error,s.failure,s.driver,s.protocol,s.can_load,s.commands,
 			(select s.id||':'||turn from turns t where t.id=s.id and t.status in ('running','cancelling')) active_ref,
 			(select count(*) from turns t where t.id=s.id and t.status='queued') queued,
-			case when exists (select 1 from pending p where p.id=s.id) then 'permission'
+			case when exists (select 1 from pending p where p.id=s.id) then (select kind from pending p where p.id=s.id order by ticket limit 1)
 			else coalesce((select status from turns t where t.id=s.id
 				and t.status in ('running','cancelling')),s.status) end as status
 			from sessions s;
@@ -229,9 +234,9 @@ get_turn :: proc(id, turn: string) -> Row {
 	return one("select *,id||':'||turn as ref from turns where id=? and turn=?", id, turn)
 }
 
-enqueue :: proc(id, sender, prompt: string, key := "") -> string {
+enqueue :: proc(id, sender, prompt: string, key := "", kind := "prompt") -> string {
 	t :=
-		one("insert into turns(id,sender,prompt) values(?,?,?) returning turn", id, sender, prompt)["turn"]
+		one("insert into turns(id,sender,prompt,kind) values(?,?,?,?) returning turn", id, sender, prompt, kind)["turn"]
 	if key != "" {query("insert into receipts values(?,?,?,?)", id, sender, key, t)}
 	event(id, t, "queued", sender)
 	return cat(id, ":", t)
@@ -271,7 +276,10 @@ finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string, fail
 	query("delete from pending where id=?", x.sid)
 	event(x.sid, t, status, reason)
 	if f, ok := work.progress.(^Foreground); ok {release_foreground(f)}
-	if t, ok := work.progress.(Codex_Work); ok {delete(t.id, heap)}
+	if t, ok := work.progress.(Codex_Work); ok {
+		if t.steer_seq != 0 {event(x.sid, dec(work.turn), "steer_uncertain", dec(t.steer_seq))}
+		delete(t.id, heap)
+	}
 	delete(work.answer)
 	x.state = Idle{}
 }

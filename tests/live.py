@@ -52,7 +52,7 @@ def check(exe, launch, prompt, model, effort, custom=None):
                 return "permission" if code == 6 else "timeout"
             turn = call("read", ref)[1]["turns"][0]
             assert turn["ref"] == ref and turn["status"] == done["status"]
-            terminal = call("read", ref, "--events")[1]["events"][0]
+            terminal = next(e for e in call("read", ref, "--events")[1]["events"] if e["type"] == "completion")
             assert terminal["type"] == "completion" and terminal["data"]["status"] == done["status"]
             if code:
                 assert classify(turn) == classify(done)

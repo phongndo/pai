@@ -40,7 +40,7 @@ commit_mailbox :: proc(x: ^Agent) {
 	if _, idle := x.state.(Idle); !idle {query("commit"); return}
 	for {
 		t := one(
-			`select turn,prompt,commands from turns join sessions using(id)
+			`select turn,prompt,commands,kind from turns join sessions using(id)
 			where id=? and turns.status='queued' order by turn limit 1`,
 			x.sid,
 		)
@@ -78,7 +78,7 @@ commit_mailbox :: proc(x: ^Agent) {
 			turn   = num(t["turn"]),
 			answer = make([dynamic]byte, 0, 0, heap),
 		}
-		if x.driver != .acp {native_prompt(x, t["prompt"]); return}
+		if x.driver != .acp {native_prompt(x, t["prompt"], t["kind"] == "compact"); return}
 		if x.protocol == 2 {active(x).progress = new(Foreground, heap)}
 		request(
 			x,
@@ -113,8 +113,9 @@ cancel :: proc(x: ^Agent, work: Running) {
 	x.state = Cancelling{work, ms() + 5000}
 	query("begin")
 	query("update turns set status='cancelling' where turn=?", dec(work.turn))
-	for r in query("select rpc from pending where id=?", x.sid) {
-		permission_result(x, decode(r["rpc"]), "")
+	for r in query("select rpc,kind from pending where id=?", x.sid) {
+		if r["kind"] ==
+		   "question" {question_reply(x, decode(r["rpc"]), nil, nil)} else {permission_result(x, decode(r["rpc"]), "")}
 	}
 	query("delete from pending where id=?", x.sid)
 	event(x.sid, dec(work.turn), "cancelling")
@@ -180,7 +181,7 @@ record_permission :: proc(x: ^Agent, id: Val, params: Obj) {
 		encode(Obj{"title" = info["title"]}),
 	)
 	query(
-		"insert into pending values(last_insert_rowid(),?,?,?,?)",
+		"insert into pending values(last_insert_rowid(),?,?,?,?,'permission')",
 		x.sid,
 		dec(work.turn),
 		encode(id),
@@ -193,14 +194,14 @@ record_permission :: proc(x: ^Agent, id: Val, params: Obj) {
 // the JSON type, and never answer a withdrawn or completed ticket twice.
 withdraw_permission :: proc(x: ^Agent, rpc: Val) {
 	if rpc == nil {return}
-	p := one("select ticket,turn from pending where id=? and rpc=?", x.sid, encode(rpc))
+	p := one("select ticket,turn,kind from pending where id=? and rpc=?", x.sid, encode(rpc))
 	if p == nil {return}
 	query("begin")
 	query("delete from pending where ticket=?", p["ticket"])
 	event(
 		x.sid,
 		p["turn"],
-		"permission_cancelled",
+		"question_cancelled" if p["kind"] == "question" else "permission_cancelled",
 		"withdrawn",
 		encode(Obj{"ticket" = p["ticket"]}),
 	)
@@ -217,6 +218,9 @@ select_option :: proc(c: ^Client, x: ^Agent, r: Choice) {
 	if !running {fail(c, "no live permission", 1, .stale_permission); return}
 	t := one("select * from pending where id=? and ticket=?", x.sid, r.ticket)
 	if t == nil {fail(c, "stale permission ticket", 1, .stale_permission); return}
+	if (t["kind"] == "question") !=
+	   r.answer {fail(c, "wrong ticket type", 1, .invalid_option); return}
+	if r.answer {answer(c, x, t, r.option); return}
 	for op in arr(obj(decode(t["params"]))["options"]) {
 		o := obj(op)
 		if str(o["optionId"]) != r.option || r.option == "" {continue}

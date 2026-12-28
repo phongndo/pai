@@ -471,6 +471,7 @@ def drivers():
             assert wait(send(sid, "/audit"))["status"] == "done"
         if name == "claude":
             assert wait(send(sid, "login"), 5)["error"]["code"] == "auth_required"
+            assert next(w for w in call("ls", "--health")["workers"] if w["id"] == sid)["auth"] == "required"
         if name == "pi":
             assert call("wait", send(sid, "early"), "--result")["result"] == "echo early"
         else:
@@ -492,7 +493,52 @@ def drivers():
             call("new", "codex", "--fork", sid, "--from", ref, code=2)
         else:
             call("new", "codex", "--fork", sid, code=1)
+        question = send(sid, "ask")
+        blocker = wait(question, 6)
+        assert blocker["status"] == "question" and "permission" not in blocker
+        assert blocker["questions"][0]["choices"][1]["label"] == "No"
+        assert "PRIVATE" not in json.dumps(call("wait", question, sender=sid, code=6))
+        ticket = blocker["ticket"]
+        picks = "2,1" if name == "codex" else "2"
+        call("send", sid, "--select", ticket, "allow", code=1)
+        call("send", sid, "--answer", ticket, "99", code=1)
+        call("send", sid, "--answer", ticket, picks, sender=sid, code=1)
+        call("send", sid, "--answer", ticket, picks)
+        wait(question)
+        call("send", sid, "--answer", ticket, picks, code=1)
+        if name == "codex":
+            assert caps["steer"] == "supported"
+            health = call("ls", "--health")
+            assert "PRIVATE" not in json.dumps(health)
+            assert next(w for w in health["workers"] if w["id"] == sid)["auth"] == "account_present"
+            wait(send(sid, "secret"))
+            for text, outcome in (("steer", "steered"), ("reject-steer", "steer_failed")):
+                ref = send(sid, text)
+                for _ in range(100):
+                    if any(e["type"] == "tool" for e in call("read", ref, "--events")["events"]):
+                        break
+                    time.sleep(.01)
+                call("send", question, "--steer", "wrong turn", code=3)
+                response = call("send", ref, "--steer", "redirect")
+                assert response["status"] == "steer_requested"
+                wait(ref)
+                assert any(e["kind"] == outcome and e["detail"] == response["seq"]
+                           for e in call("read", ref, "--events")["events"])
+        else:
+            call("send", question, "--steer", "no", code=1)
+        if name in ("codex", "pi"):
+            assert caps["compact"] == "supported"
+            assert call("read", sid, "--context")["context"] == {"tokens": 72, "window": 4000}
+            ref = call("send", sid, "--key", "shrink", "--compact")["ref"]
+            assert wait(ref)["reason"] == "compacted" and read(ref)["kind"] == "compact"
+            assert call("send", sid, "--key", "shrink", "--compact")["ref"] == ref
+            call("send", sid, "--key", "shrink", "different", code=2)
+            call("read", ref, "--packet", code=1)
+        else:
+            assert call("read", sid, "--context")["context"] is None
+            call("send", sid, "--compact", code=1)
         blocked = send(sid, "hold")
+        call("send", sid, "--compact", code=1)
         if name == "codex":
             call("new", "codex", "--fork", sid, code=1)
         second = call("send", sid, "--key", "receipt", "follow")["ref"]

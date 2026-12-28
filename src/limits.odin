@@ -92,6 +92,17 @@ health :: proc(c: ^Client, cwd: string) {
 		last := s["failure"]
 		if last == "" {last = s["last_error"]}
 		fault := str(obj(decode(last))["code"])
+		if x := agent(s["id"]); x != nil {
+			switch x.account {
+			case .Present:
+				auth = "account_present"
+			case .Required:
+				auth = "required"
+			case .Optional:
+				auth = "not_required"
+			case .Unknown:
+			}
+		}
 		if fault == "auth_required" {auth = "required"}
 		append(
 			&workers,

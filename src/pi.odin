@@ -7,6 +7,7 @@ import "core:strings"
 // followed by automatic retries, follow-ups or compaction.
 Pi_Work :: struct {
 	accepted, settled: bool,
+	compact:           bool,
 	deadline:          int,
 	last:              enum {
 		Missing,
@@ -72,6 +73,7 @@ pi_open :: proc(x: ^Agent, cmd: string, data: Obj) {
 
 pi_settle :: proc(x: ^Agent, state: Pi_Work) {
 	if !state.accepted || !state.settled {return}
+	pi_stats(x)
 	switch state.last {
 	case .Stopped:
 		complete(x, {.done, "end_turn", ""})
@@ -90,7 +92,9 @@ pi_receive :: proc(x: ^Agent, m: Obj) {
 	w := active(x)
 	if kind == "extension_ui_request" {
 		switch str(m["method"]) {
-		case "confirm", "input", "editor", "select":
+		case "select":
+			ask(x, m["id"], m)
+		case "confirm", "input", "editor":
 			// Arbitrary extension dialogs have no one-time permission semantics.
 			write_line(
 				&x.io,
@@ -103,11 +107,27 @@ pi_receive :: proc(x: ^Agent, m: Obj) {
 	if kind == "response" {
 		cmd := str(m["command"])
 		id := str(m["id"])
+		if cmd == "get_session_stats" && strings.has_prefix(id, "stats-") {
+			if x.stats_turn > 0 && id == cat("stats-", dec(x.stats_turn)) {
+				stats := obj(obj(m["data"])["contextUsage"])
+				if m["success"].(bool) or_else false {context_report(x, x.stats_turn, stats["tokens"], stats["contextWindow"])}
+				x.stats_turn = 0
+			}
+			return
+		}
 		if cmd == "abort" && strings.has_prefix(id, "abort-") {return}
 		if id != dec(x.rpc) {disconnect(x, "unexpected Pi response"); return}
 		if _, idle := x.state.(Idle); idle {disconnect(x, "duplicate Pi reply"); return}
 		success, valid := m["success"].(bool)
 		if !valid {disconnect(x, "missing Pi response status"); return}
+		if w != nil && w.progress.(Pi_Work).compact {
+			if cmd != "compact" {disconnect(x, "invalid compact response"); return}
+			if !success {native_failure(x, str(m["error"])); return}
+			event(x.sid, dec(w.turn), "context", "compacted")
+			pi_stats(x)
+			complete(x, {.done, "compacted", ""})
+			return
+		}
 		if w != nil &&
 		   (cmd != "prompt" ||
 				   w.progress.(Pi_Work).accepted) {disconnect(x, "unexpected Pi prompt response"); return}
@@ -135,6 +155,7 @@ pi_receive :: proc(x: ^Agent, m: Obj) {
 		if kind == "agent_start" {disconnect(x, "unowned Pi run", .session_busy)}
 		return
 	}
+	if w.progress.(Pi_Work).compact {return}
 	state := &w.progress.(Pi_Work)
 	switch kind {
 	case "tool_execution_start", "tool_execution_end":
@@ -173,4 +194,12 @@ pi_receive :: proc(x: ^Agent, m: Obj) {
 		state.settled = true
 		pi_settle(x, state^)
 	}
+}
+
+pi_stats :: proc(x: ^Agent) {
+	x.stats_turn = active(x).turn
+	write_line(
+		&x.io,
+		encode(Obj{"type" = "get_session_stats", "id" = cat("stats-", dec(x.stats_turn))}),
+	)
 }

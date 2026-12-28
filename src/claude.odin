@@ -98,8 +98,8 @@ claude_receive :: proc(x: ^Agent, m: Obj) {
 		r, id := obj(m["request"]), m["request_id"]
 		name := str(r["tool_name"])
 		if str(r["subtype"]) == "can_use_tool" {
+			if name == "AskUserQuestion" {ask(x, id, r); return}
 			if name == "ExitPlanMode" ||
-			   name == "AskUserQuestion" ||
 			   name == "EnterPlanMode" ||
 			   !valid_selection(name) ||
 			   obj(r["input"]) == nil {

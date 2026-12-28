@@ -46,11 +46,21 @@ def codex():
     out(id=m["id"], result=dict(thread=dict(id=sid, forkedFromId=origin, status=dict(type="idle"), cwd=cwd),
                                cwd=cwd, model=p.get("model", "first"), reasoningEffort="high"))
     m = receive()
+    assert m["method"] == "account/read" and m["params"] == {"refreshToken": False}
+    out(id=m["id"], result=dict(requiresOpenaiAuth=True, account={"type": "chatgpt", "email": "PRIVATE"}))
+    m = receive()
     assert m["method"] == "model/list"
     out(id=m["id"], result=dict(data=[dict(model="first", supportedReasoningEfforts=[
         dict(reasoningEffort="high")])]))
     while True:
         m = receive()
+        if m["method"] == "thread/compact/start":
+            assert m["params"] == {"threadId": sid}
+            turn = str(m["id"])
+            out(id=m["id"], result={})
+            out(method="turn/started", params=dict(threadId=sid, turn=dict(id=turn)))
+            out(method="turn/completed", params=dict(threadId=sid, turn=dict(id=turn, status="completed")))
+            continue
         assert m["method"] == "turn/start" and m["params"]["threadId"] == sid
         text = m["params"]["input"][0]["text"]
         turn = str(m["id"])
@@ -67,11 +77,28 @@ def codex():
             out(id=stop["id"], result={})
             out(method="turn/completed", params=dict(threadId=sid, turn=dict(id=turn, status="interrupted")))
             continue
+        if text in ("ask", "secret"):
+            questions = [dict(id=str(n), header="choice", question="PRIVATE", isSecret=text == "secret",
+                              options=[dict(label="Yes", description="a"), dict(label="No", description="b")])
+                         for n in range(2)]
+            out(method="item/tool/requestUserInput", id="q", params=dict(**ids, questions=questions, itemId="i", isBlocking=True))
+            expected = {} if text == "secret" else {"0": {"answers": ["No"]}, "1": {"answers": ["Yes"]}}
+            assert receive() == dict(id="q", result=dict(answers=expected))
+        if text in ("steer", "reject-steer"):
+            out(method="item/started", params=dict(**ids, item=dict(type="commandExecution", id="ready")))
+            control = receive()
+            assert control["method"] == "turn/steer"
+            assert control["params"] == dict(threadId=sid, expectedTurnId=turn,
+                input=[dict(type="text", text="redirect", text_elements=[])])
+            if text == "steer":
+                out(id=control["id"], result=dict(turnId=turn))
+            else:
+                out(id=control["id"], error=dict(code=-32000, message="refused"))
         if text == "approve":
             out(method="item/commandExecution/requestApproval", id=7, params=dict(**ids, command="PRIVATE"))
             assert receive() == dict(id=7, result=dict(decision="accept"))
         out(method="item/completed", params=dict(**ids, item=dict(type="commandExecution", id="t", command="PRIVATE")))
-        out(method="thread/tokenUsage/updated", params=dict(**ids, tokenUsage=dict(total=dict(inputTokens=80, outputTokens=9))))
+        out(method="thread/tokenUsage/updated", params=dict(**ids, tokenUsage=dict(total=dict(inputTokens=80, outputTokens=9), last=dict(totalTokens=72), modelContextWindow=4000)))
         out(method="item/completed", params=dict(**ids, item=dict(type="agentMessage", text="echo " + text)))
         out(method="item/completed", params=dict(**ids, item=dict(type="agentMessage", text="PRIVATE", phase="commentary")))
         if text == "quota":
@@ -102,6 +129,12 @@ def claude():
             continue
         if text == "crash":
             sys.exit()
+        if text == "ask":
+            questions = [dict(header="choice", question="PRIVATE", multiSelect=False,
+                              options=[dict(label="Yes"), dict(label="No")])]
+            out(type="control_request", request_id="q", request=dict(subtype="can_use_tool", tool_name="AskUserQuestion",
+                input=dict(questions=questions)))
+            assert receive()["response"]["response"] == dict(behavior="allow", updatedInput=dict(questions=questions, answers={"PRIVATE": "No"}))
         if text == "approve":
             out(type="control_request", request_id="tool", request=dict(subtype="can_use_tool", tool_name="Bash",
                 input={"command": "PRIVATE"}, permission_suggestions=["always"]))
@@ -129,6 +162,10 @@ def pi():
             reply(commands=[dict(name="audit", sourceInfo=dict(path="PRIVATE"))])
         elif op == "get_available_models":
             reply(models=[dict(provider="local", id="first", headers={"raw": "PRIVATE"})])
+        elif op == "get_session_stats":
+            reply(contextUsage=dict(tokens=72, contextWindow=4000), secret="PRIVATE")
+        elif op == "compact":
+            reply(summary="PRIVATE", tokensBefore=100)
         elif op == "abort":
             reply()
             out(type="agent_settled", aborted=True)
@@ -140,6 +177,9 @@ def pi():
                 sys.exit()
             if text == "hold":
                 continue
+            if text == "ask":
+                out(type="extension_ui_request", id="q", method="select", title="PRIVATE", options=["Yes", "No"])
+                assert receive() == dict(type="extension_ui_response", id="q", value="No")
             out(type="extension_ui_request", id="dialog", method="confirm", title="Always allow?")
             assert receive() == dict(type="extension_ui_response", id="dialog", cancelled=True)
             out(type="message_end", message=dict(role="assistant", stopReason="error"))

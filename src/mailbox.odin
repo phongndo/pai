@@ -10,7 +10,7 @@ packet :: proc(r: Request, ref: string) -> Obj {
 	id, turn := ref_parts(ref)
 	if session(id, r.cwd) == nil {return nil}
 	t := get_turn(id, turn)
-	if t == nil || t["pruned"] != "" || t["status"] != "done" {return nil}
+	if t == nil || t["kind"] != "prompt" || t["pruned"] != "" || t["status"] != "done" {return nil}
 	p := Obj {
 		"schema_version" = i64(1),
 		"source"         = t["ref"],
@@ -32,6 +32,22 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 		fail(c, "unknown turn", 3, .turn_not_found); return
 	}
 	switch r.mode {
+	case "--context":
+		if r.turn != "" {fail(c, "--context takes a session ID", 2); return}
+		report := one(
+			"select seq,turn,data,at from events where id=? and kind='context' order by seq desc limit 1",
+			r.id,
+		)
+		reply(
+			c,
+			Obj {
+				"id" = r.id,
+				"context" = decode(report["data"]),
+				"turn" = report["turn"],
+				"seq" = report["seq"],
+				"at" = report["at"],
+			},
+		)
 	case "--queue":
 		if r.turn != "" {fail(c, "--queue takes a session ID", 2); return}
 		refs := make(Arr)
@@ -75,14 +91,14 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 		rows: [dynamic]Row
 		if r.turn != "" {
 			rows = query(
-				`select id||':'||turn ref,sender,status,reason,failure,pruned,prompt,result
+				`select id||':'||turn ref,sender,status,reason,failure,pruned,kind,prompt,result
 				from turns where id=? and turn=?`,
 				r.id,
 				r.turn,
 			)
 		} else {
 			rows = query(
-				`select id||':'||turn ref,sender,status,reason,failure,pruned,prompt,substr(result,1,65537) result
+				`select id||':'||turn ref,sender,status,reason,failure,pruned,kind,prompt,substr(result,1,65537) result
 				from turns where id=? order by turn desc limit ?`,
 				r.id,
 				dec(r.limit),
@@ -186,12 +202,14 @@ wake :: proc(c: ^Client, immediate := false) {
 			   pending != nil {
 				request := decode(pending["params"])
 				blocker := Obj {
-					"id"         = id,
-					"status"     = "permission",
-					"ticket"     = pending["ticket"],
-					"ref"        = cat(id, ":", pending["turn"]),
-					"permission" = permission_info(obj(request)),
+					"id"     = id,
+					"status" = pending["kind"],
+					"ticket" = pending["ticket"],
+					"ref"    = cat(id, ":", pending["turn"]),
 				}
+				if pending["kind"] == "question" {
+					if state.operator {blocker["questions"] = question_list(agent(id).driver, obj(request))}
+				} else {blocker["permission"] = permission_info(obj(request))}
 				if state.operator {blocker["request"] = request}
 				reply(c, blocker, 6)
 				return
@@ -401,10 +419,11 @@ create :: proc(c: ^Client, r: Request) {
 // Validate the flat IPC envelope once. A prompt, a permission answer and a
 // native resume are mutually exclusive, with different data and authority.
 Prompt :: struct {
-	text, sender, key: string,
+	text, sender, key, kind: string,
 }
 Choice :: struct {
 	ticket, option: string,
+	answer:         bool,
 }
 Resume :: struct {
 	environment: []string,
@@ -420,10 +439,17 @@ delivery :: proc(r: Request) -> Delivery {
 	switch r.mode {
 	case "":
 		if !valid_message(r.message) || r.option != "" || r.ticket != "" {return nil}
-		return Prompt{r.message, r.sender, r.key}
-	case "--select":
-		if r.message != "" || r.key != "" || r.ticket == "" || r.option == "" {return nil}
-		return Choice{r.ticket, r.option}
+		return Prompt{r.message, r.sender, r.key, "prompt"}
+	case "--compact":
+		if r.message != "" || r.option != "" || r.ticket != "" {return nil}
+		return Prompt{"", r.sender, r.key, "compact"}
+	case "--select", "--answer":
+		if r.message != "" ||
+		   r.key != "" ||
+		   !valid_turn(r.ticket) ||
+		   r.option == "" ||
+		   len(r.option) > 1024 {return nil}
+		return Choice{r.ticket, r.option, r.mode == "--answer"}
 	case "--resume":
 		if r.message != "" || r.key != "" || r.option != "" || r.ticket != "" {return nil}
 		return Resume{r.environment}
@@ -436,15 +462,16 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt) {
 	// never authorizes another attempt at agent-side effects.
 	if m.key != "" {
 		t := one(
-			`select t.turn,t.prompt,t.pruned from receipts r join turns t on r.turn=t.turn
+			`select t.turn,t.prompt,t.pruned,t.kind from receipts r join turns t on r.turn=t.turn
 			where r.id=? and r.sender=? and r.key=?`,
 			s["id"],
 			m.sender,
 			m.key,
 		)
 		if t != nil {
-			if (t["pruned"] == "" && t["prompt"] != m.text) ||
-			   (t["pruned"] != "" && t["pruned"] != fingerprint(m.text)) {
+			if t["kind"] != m.kind ||
+			   (t["pruned"] == "" && t["prompt"] != m.text) ||
+			   (m.kind == "prompt" && t["pruned"] != "" && t["pruned"] != fingerprint(m.text)) {
 				fail(c, "key already used with a different prompt", 2, .key_conflict)
 				return
 			}
@@ -463,9 +490,16 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt) {
 		fail(c, "command not advertised, check read ID --commands", 1, .command_unsupported)
 		return
 	}
-	if !admit(c, false, true, s["id"]) {return}
+	_, idle := x.state.(Idle)
+	if m.kind == "compact" {
+		if x.driver != .codex &&
+		   x.driver !=
+			   .pi {fail(c, "native compaction unavailable", 1, .driver_unsupported); return}
+		if !idle {fail(c, "compaction requires an idle session", 1, .session_busy); return}
+	}
+	if !admit(c, false, !idle, s["id"]) {return}
 	query("begin")
-	ref := enqueue(s["id"], m.sender, m.text, m.key)
+	ref := enqueue(s["id"], m.sender, m.text, m.key, m.kind)
 	commit_mailbox(x)
 	reply(c, Obj{"ref" = ref, "status" = "accepted"})
 }
@@ -572,18 +606,14 @@ handle :: proc(c: ^Client, r: Request) {
 		switch r.cmd {
 		case "send":
 			x := agent(r.id)
+			if r.mode == "--steer" {steer(c, x, r); return}
 			if r.mode == "--notify" {notify(c, r); return}
 			switch m in delivery(r) {
 			case Prompt:
 				submit(c, x, s, m)
 			case Choice:
 				if r.sender != "" {
-					fail(
-						c,
-						"only an operator can answer a live permission request",
-						1,
-						.permission_denied,
-					)
+					fail(c, "only an operator can answer a live ticket", 1, .permission_denied)
 					return
 				}
 				select_option(c, x, m)
@@ -618,6 +648,7 @@ handle :: proc(c: ^Client, r: Request) {
 		case "read":
 			if r.mode != "" &&
 			   r.mode != "--queue" &&
+			   r.mode != "--context" &&
 			   r.mode != "--events" &&
 			   r.mode != "--packet" &&
 			   r.mode != "--capabilities" &&

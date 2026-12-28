@@ -87,6 +87,11 @@ event_rows :: proc(rows: []Row) -> Arr {
 				}
 				detail = clip(strings.join(fields, " "), 512)
 			}
+		case "question", "answered", "question_cancelled":
+			category = "question"
+			if kind == "question" {data["ticket"] = r["seq"]}
+		case "context":
+			category = "context"
 		case "usage":
 			category = "usage"
 		case "plan", "plan_update", "plan_removed":
@@ -146,4 +151,13 @@ notify :: proc(c: ^Client, r: Request) {
 	if r.key != "" {query("insert into notices values(?,?,?,?)", r.id, r.sender, r.key, seq)}
 	query("commit")
 	reply(c, Obj{"id" = r.id, "seq" = seq, "status" = "notified"})
+}
+
+// Use the native window estimate. Cumulative billing totals do not
+// describe the current context, especially after a compaction.
+context_report :: proc(x: ^Agent, turn: int, used, window: Val) {
+	n, known := used.(i64)
+	size, ok := window.(i64)
+	if !ok || size <= 0 || (used != nil && (!known || n < 0)) {return}
+	event(x.sid, dec(turn), "context", "", encode(Obj{"tokens" = used, "window" = size}))
 }
