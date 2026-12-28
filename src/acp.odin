@@ -44,7 +44,18 @@ commit_mailbox :: proc(x: ^Agent) {
 			where id=? and turns.status='queued' order by turn limit 1`,
 			x.sid,
 		)
-		if t == nil {query("commit"); return}
+		if t == nil {
+			if limits.idle_seconds > 0 &&
+			   one(
+				   "select id from sessions where id=? and can_load=1 and exists(select 1 from turns where id=? and status='done')",
+				   x.sid,
+				   x.sid,
+			   ) !=
+				   nil {
+				x.state = Idle{ms() + limits.idle_seconds * 1000}
+			}
+			query("commit"); return
+		}
 		// During a reload, an absent command list differs from an empty one.
 		if t["commands"] == "" && command_name(t["prompt"]) != "" {
 			x.state = Awaiting_Commands{ms() + 3000}

@@ -77,7 +77,9 @@ Opening :: struct {
 Awaiting_Commands :: struct {
 	deadline: int,
 }
-Idle :: struct {}
+Idle :: struct {
+	deadline: int,
+}
 Running :: struct {
 	turn:     int,
 	answer:   [dynamic]byte,
@@ -174,7 +176,7 @@ deadline :: proc(peer: Peer) -> int {
 		case Awaiting_Commands:
 			return s.deadline
 		case Idle:
-			return 0
+			return s.deadline
 		case Running:
 			switch progress in s.progress {
 			case ^Foreground:
@@ -479,6 +481,7 @@ serve :: proc() {
 	   p.listen(listener, 128) != .OK {return}
 	// Queue concurrent connects during recovery. Never accept a request
 	// until storage is ready and crash recovery is committed.
+	invalid_limits = !load_limits()
 	open_store()
 	start_tick = time.tick_now()
 	if p.pipe(&termination) != .OK {return}
@@ -564,6 +567,11 @@ serve :: proc() {
 					}
 				}
 				if x, ok := peer.(^Agent); ok {
+					if _, idle := x.state.(Idle); idle {
+						offline(x, "idle release", .none)
+						retire(x, true)
+						continue
+					}
 					if _, waiting := x.state.(Awaiting_Commands); waiting {
 						disconnect(
 							x,

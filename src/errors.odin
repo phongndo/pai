@@ -41,6 +41,10 @@ Fault :: enum {
 	launch_failed,
 	transport_error,
 	resource_limit,
+	worker_limit,
+	queue_full,
+	invalid_limits,
+	history_pruned,
 	wait_timeout,
 	agent_timeout,
 	delivery_uncertain,
@@ -54,7 +58,8 @@ problem :: proc(fault: Fault, msg: string, rpc: Val = nil) -> Obj {
 	o := Obj {
 		"code"      = fmt.tprint(fault),
 		"message"   = msg,
-		"retryable" = fault == .wait_timeout || fault == .commands_pending,
+		"retryable" = fault ==
+			.worker_limit || fault == .queue_full || fault == .wait_timeout || fault == .commands_pending,
 	}
 	if rpc != nil {o["rpc_code"] = rpc}
 	return o

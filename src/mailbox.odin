@@ -10,7 +10,7 @@ packet :: proc(r: Request, ref: string) -> Obj {
 	id, turn := ref_parts(ref)
 	if session(id, r.cwd) == nil {return nil}
 	t := get_turn(id, turn)
-	if t == nil || t["status"] != "done" {return nil}
+	if t == nil || t["pruned"] != "" || t["status"] != "done" {return nil}
 	p := Obj {
 		"schema_version" = i64(1),
 		"source"         = t["ref"],
@@ -75,14 +75,14 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 		rows: [dynamic]Row
 		if r.turn != "" {
 			rows = query(
-				`select id||':'||turn ref,sender,status,reason,failure,prompt,result
+				`select id||':'||turn ref,sender,status,reason,failure,pruned,prompt,result
 				from turns where id=? and turn=?`,
 				r.id,
 				r.turn,
 			)
 		} else {
 			rows = query(
-				`select id||':'||turn ref,sender,status,reason,failure,prompt,substr(result,1,65537) result
+				`select id||':'||turn ref,sender,status,reason,failure,pruned,prompt,substr(result,1,65537) result
 				from turns where id=? order by turn desc limit ?`,
 				r.id,
 				dec(r.limit),
@@ -101,6 +101,7 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 				t["result"] = clip(t["result"], 65536)
 			}
 			item := public_row(t)
+			item["pruned"] = t["pruned"] != ""
 			item["truncated"] = short_prompt || short_result
 			item["prompt_truncated"] = short_prompt
 			item["result_truncated"] = short_result
@@ -165,9 +166,16 @@ wake :: proc(c: ^Client, immediate := false) {
 		for ref in state.refs {
 			id, turn := ref_parts(ref)
 			if !immediate && !dirty[id] {continue}
-			t := one("select status,reason,failure from turns where id=? and turn=?", id, turn)
+			t := one(
+				"select status,reason,failure,pruned from turns where id=? and turn=?",
+				id,
+				turn,
+			)
 			status := t["status"]
 			if status != "running" && status != "queued" && status != "cancelling" {
+				if state.result &&
+				   t["pruned"] != "" {fail(c, "turn body pruned", 3, .history_pruned); return}
+				delete_key(&t, "pruned")
 				if state.result {t["result"] = one("select result from turns where id=? and turn=?", id, turn)["result"]}
 				t["ref"] = ref
 				reply(c, public_row(t), 0 if status == "done" else 5)
@@ -287,6 +295,7 @@ create :: proc(c: ^Client, r: Request) {
 				r.open,
 			},
 		)
+		signature = fingerprint(signature)
 		receipt := one(
 			"select signature,id,ref from creations where cwd=? and sender=? and key=?",
 			r.cwd,
@@ -344,6 +353,7 @@ create :: proc(c: ^Client, r: Request) {
 		}
 		context_packet = encode(p)
 	}
+	if !admit(c, true, context_packet != "") {return}
 	id := one("select lower(hex(randomblob(8))) id")["id"]
 	query("begin")
 	query(
@@ -426,14 +436,15 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt) {
 	// never authorizes another attempt at agent-side effects.
 	if m.key != "" {
 		t := one(
-			`select t.turn,t.prompt from receipts r join turns t on r.turn=t.turn
+			`select t.turn,t.prompt,t.pruned from receipts r join turns t on r.turn=t.turn
 			where r.id=? and r.sender=? and r.key=?`,
 			s["id"],
 			m.sender,
 			m.key,
 		)
 		if t != nil {
-			if t["prompt"] != m.text {
+			if (t["pruned"] == "" && t["prompt"] != m.text) ||
+			   (t["pruned"] != "" && t["pruned"] != fingerprint(m.text)) {
 				fail(c, "key already used with a different prompt", 2, .key_conflict)
 				return
 			}
@@ -452,6 +463,7 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt) {
 		fail(c, "command not advertised, check read ID --commands", 1, .command_unsupported)
 		return
 	}
+	if !admit(c, false, true, s["id"]) {return}
 	query("begin")
 	ref := enqueue(s["id"], m.sender, m.text, m.key)
 	commit_mailbox(x)
@@ -525,6 +537,7 @@ handle :: proc(c: ^Client, r: Request) {
 	}
 	switch r.cmd {
 	case "ls":
+		if r.mode == "--health" {health(c, r.cwd); return}
 		rows := query(
 			`select id,driver,parent,program,status,can_load,error reason,failure,
 			queued,active_ref,
@@ -559,6 +572,7 @@ handle :: proc(c: ^Client, r: Request) {
 		switch r.cmd {
 		case "send":
 			x := agent(r.id)
+			if r.mode == "--notify" {notify(c, r); return}
 			switch m in delivery(r) {
 			case Prompt:
 				submit(c, x, s, m)
@@ -588,6 +602,7 @@ handle :: proc(c: ^Client, r: Request) {
 					)
 					return
 				}
+				if !admit(c, true, false) {return}
 				if launch(s, m.environment) == nil {
 					fail(c, "cannot relaunch agent", 1, .launch_failed)
 					return
@@ -610,6 +625,7 @@ handle :: proc(c: ^Client, r: Request) {
 			   r.mode != "--commands" {fail(c, "invalid read mode", 2); return}
 			read_session(c, r, s)
 		case "stop":
+			if r.mode == "--prune" {prune(c, r); return}
 			if r.mode != "" &&
 			   (r.mode != "--close" || r.turn != "") {fail(c, "invalid stop mode", 2); return}
 			stop(c, agent(r.id), r)

@@ -105,11 +105,14 @@ open_store :: proc() {
 		create table if not exists receipts(
 			id text, sender text, key text, turn integer, primary key(id,sender,key));
 		create index if not exists mailbox on turns(id,status,turn);
-		create index if not exists history on turns(id,turn);
+		create index if not exists backlog on turns(turn) where status='queued';
+        create index if not exists history on turns(id,turn);
 		create table if not exists events(
 			seq integer primary key, id text, turn integer, kind text, detail text,
 			at integer default (unixepoch()));
-		create index if not exists timeline on events(id,seq);
+		create table if not exists notices(id text, sender text, key text, seq integer, primary key(id,sender,key));
+        create index if not exists by_turn on events(id,turn);
+        create index if not exists timeline on events(id,seq);
 		create temp table pending(ticket integer primary key, id text not null, turn integer not null, rpc text not null, params text not null, unique(id,rpc));
 		create unique index if not exists one_active on turns(id)
 			where status in ('running','cancelling');
@@ -136,6 +139,9 @@ open_store :: proc() {
 		query("alter table sessions add column protocol integer default 0")
 		query("alter table turns add column failure text default ''")
 		query("alter table events add column data text default ''")
+	}
+	if one("select name from pragma_table_info('turns') where name='pruned'") == nil {
+		query("alter table turns add column pruned text not null default ''")
 	}
 	if one("select name from pragma_table_info('sessions') where name='driver'") == nil {
 		query(

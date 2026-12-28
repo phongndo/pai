@@ -842,12 +842,83 @@ def run():
     print("event batches, graceful release, escalation and daemon shutdown passed")
 
 
+def resources():
+    state.mkdir(mode=0o700)
+    config = state / "limits.json"
+    config.write_text('{"workres": 2}')
+    assert not call("ls", "--health")["limits_valid"]
+    error = call("new", "--", sys.executable, agent, code=1)["error"]
+    assert error["code"] == "invalid_limits"
+    kill()
+    config.write_text(json.dumps(dict(workers=2, queue=2, total_queue=3, idle_seconds=1)))
+    a = new("", "--key", "alpha")
+    b = new()
+    health = call("ls", "--health")
+    assert health["limits_valid"] and health["live"] == health["limits"]["workers"] == 2
+    assert all(w["installed"] and w["negotiated"] and w["auth"] == "unknown"
+               for w in health["workers"])
+    assert not call("ls", "--health", cwd=root)["workers"]
+    assert new("", "--key", "alpha") == a
+    error = call("new", "--", sys.executable, agent, code=1)["error"]
+    assert error["code"] == "worker_limit" and error["retryable"]
+    held = send(a, "hold")
+    first = call("send", a, "--key", "one", "secret body")["ref"]
+    second = send(a, "second")
+    assert call("send", a, "--key", "one", "secret body")["ref"] == first
+    error = call("send", a, "overflow", code=1)["error"]
+    assert error["code"] == "queue_full" and error["retryable"]
+    blocked = send(b, "hold")
+    later = send(b, "later")
+    assert call("send", b, "overflow", code=1)["error"]["code"] == "queue_full"
+    assert call("read", a, "--queue")["refs"] == [first, second]
+    call("stop", blocked)
+    wait(later)
+    call("stop", a, "--prune", "0", code=1)
+    for _ in range(60):
+        if call("read", b)["status"] == "offline":
+            break
+        time.sleep(.05)
+    assert call("ls", "--health")["dormant_here"] == 1
+    cursor = call("read", b, "--events")["events"][0]["seq"]
+    notice = ("send", b, "--key", "ping", "--notify", "ready")
+    posted = call(*notice, sender=a)
+    assert posted == call(*notice, sender=a)
+    assert call(*notice[:-1], "changed", sender=a, code=2)["error"]["code"] == "key_conflict"
+    event, = call("wait", b, "--after", cursor)["events"]
+    assert event["seq"] == posted["seq"] and event["kind"] == "notification"
+    assert event["data"]["sender"] == a and event["detail"] == "ready"
+    assert read(b)["ref"] == later and call("read", b)["status"] == "offline"
+    call("send", b, "--notify", "a" * 4097, code=2)
+    call("send", b, "--resume")
+    assert call("read", a)["active_ref"] == held
+    call("stop", held)
+    wait(second)
+    call("stop", a, "--close")
+    call("stop", a, "--prune", "1", sender=b, code=1)
+    assert call("stop", a, "--prune", "1")["count"] == 2
+    assert read(first)["pruned"] and read(first)["prompt"] == "" and read(first)["result"] == ""
+    assert not read(second)["pruned"] and read(second)["result"] == "echo second"
+    assert not call("read", first, "--events")["events"]
+    assert call("wait", first, "--result", code=3)["error"]["code"] == "history_pruned"
+    call("read", first, "--packet", code=1)
+    kill()
+    assert call("send", a, "--key", "one", "secret body")["ref"] == first
+    assert call("send", a, "--key", "one", "changed", code=2)["error"]["code"] == "key_conflict"
+    assert call(*notice, sender=a) == posted
+    assert call("stop", a, "--prune", "1")["count"] == 0
+    print("backpressure, dormant mailboxes, notifications and bounded cleanup passed")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     project, state = root / "project", root / "state"
     project.mkdir()
     env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
     try:
+        resources()
+        kill()
+        state = root / "regular"
+        env["PAI_HOME"] = str(state)
         skills()
         run()
         contracts()

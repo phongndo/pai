@@ -116,3 +116,34 @@ event_rows :: proc(rows: []Row) -> Arr {
 	}
 	return events
 }
+
+// Notifications enter only the event stream, even for a dormant worker.
+notify :: proc(c: ^Client, r: Request) {
+	if r.turn != "" ||
+	   !valid_message(r.message) ||
+	   len(r.message) > 4096 ||
+	   r.ticket != "" ||
+	   r.option != "" {
+		fail(c, "notifications require a session and 1..4096 bytes of text", 2); return
+	}
+	if r.key != "" {
+		prior := one(
+			"select e.seq,e.detail from notices n join events e on n.seq=e.seq where n.id=? and n.sender=? and n.key=?",
+			r.id,
+			r.sender,
+			r.key,
+		)
+		if prior != nil {
+			if prior["detail"] !=
+			   r.message {fail(c, "key already used with different notification", 2, .key_conflict); return}
+			reply(c, Obj{"id" = r.id, "seq" = prior["seq"], "status" = "notified"})
+			return
+		}
+	}
+	query("begin")
+	event(r.id, "", "notification", r.message, encode(Obj{"sender" = r.sender}))
+	seq := one("select last_insert_rowid() seq")["seq"]
+	if r.key != "" {query("insert into notices values(?,?,?,?)", r.id, r.sender, r.key, seq)}
+	query("commit")
+	reply(c, Obj{"id" = r.id, "seq" = seq, "status" = "notified"})
+}

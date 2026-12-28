@@ -52,7 +52,7 @@ shell_request :: proc(c: ^Client) {
 	}
 	r, why, ok := parse(args, fields[0], fields[1], &c.shell.json, false)
 	if !ok {fail(c, why, 2); return}
-	if r.cmd == "ls" && r.mode != "" {
+	if r.cmd == "ls" && r.mode != "" && r.mode != "--health" {
 		fail(c, "harness discovery requires the executable", 2)
 		return
 	}

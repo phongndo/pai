@@ -14,6 +14,7 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   new codex --fork ID              branch a whole native Codex thread
   new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
+  send ID [--key KEY] --notify TEXT   record an event without running the harness
   send ID --select TICKET OPTION   answer a permission request
   send ID --resume                 load a disconnected session
   wait ID[:TURN] ... [--result] [--timeout SECONDS]   first completion or blocker
@@ -21,7 +22,8 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   wait ID --commands [--timeout SECONDS]   wait for command discovery
   read ID[:TURN] [--limit N | --queue | --capabilities | --commands | --config | --events | --packet]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
-  ls                               list sessions
+  stop ID --prune KEEP             prune older settled turns after closing
+  ls [--health]                    list sessions or check workers and limits
   ls --harnesses [--installed]      show known launch commands
   install skill [TARGET ...] [--list | --dry-run]   set up the Pai skill
   uninstall skill [TARGET ...] [--dry-run]         undo setup
@@ -135,9 +137,14 @@ parse :: proc(
 			}
 		case "ls":
 			switch flag {
+			case "--health":
+				if r.mode != "" {return {}, "use --health on its own", false}
+				r.mode = flag
 			case "--harnesses":
+				if r.mode == "--health" {return {}, "use --health on its own", false}
 				if r.mode == "" {r.mode = flag}
 			case "--installed":
+				if r.mode == "--health" {return {}, "use --health on its own", false}
 				r.mode = flag
 			case:
 				return {}, "unknown ls option", false
@@ -151,6 +158,9 @@ parse :: proc(
 				r.key = take(&a) or_return
 				if len(r.key) < 1 ||
 				   len(r.key) > 128 {return {}, "key must be 1..128 bytes", false}
+			case "--notify":
+				r.mode = flag
+				r.message = take(&a) or_return
 			case "--select":
 				r.mode = flag
 				r.ticket = take(&a) or_return
@@ -212,7 +222,10 @@ parse :: proc(
 					   flag ==
 						   "--packet") {r.mode = flag} else {return {}, "invalid read option", false}
 		case "stop":
-			if flag != "--close" || r.turn != "" {return {}, "invalid stop option", false}
+			if (flag != "--close" && flag != "--prune") ||
+			   r.mode != "" ||
+			   r.turn != "" {return {}, "invalid stop option", false}
+			if flag == "--prune" {r.option = take(&a) or_return}
 			r.mode = flag
 		case:
 			return {}, "unexpected argument", false
@@ -246,7 +259,9 @@ parse :: proc(
 			if !valid_ref(r.source, true) {return {}, "--from requires an explicit ID:TURN", false}
 		}
 	case "send":
-		if r.mode != "" && r.key != "" {return {}, "--key requires a message", false}
+		if r.mode != "" &&
+		   r.mode != "--notify" &&
+		   r.key != "" {return {}, "--key requires a message", false}
 		if r.mode == "" && !valid_message(r.message) {
 			return {}, "message must be 1..65536 bytes of UTF-8 text without NUL", false
 		}
@@ -279,6 +294,7 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 	case "new":
 		fmt.sbprintln(&out, str(data["id"]))
 	case "send", "stop":
+		if "count" in data {return cat(encode(data), "\n")}
 		if ref := str(data["ref"]); ref != "" && !("native" in data) {
 			fmt.sbprintln(&out, ref)
 		} else {
@@ -292,6 +308,7 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 			fmt.sbprintln(&out, str(data["ref"]), str(data["status"]), str(data["reason"]))
 		}
 	case "ls":
+		if "workers" in data {return cat(encode(data), "\n")}
 		for item in arr(data["sessions"]) {
 			s := obj(item)
 			fmt.sbprintln(
@@ -369,7 +386,7 @@ cli :: proc(argv: []string) {
 	if cwd == "" {die("working directory unavailable")}
 	r, why, ok := parse(args, cwd, env("PAI_SESSION"), &machine, true)
 	if !ok {die(why)}
-	if r.cmd == "ls" && r.mode != "" {
+	if r.cmd == "ls" && r.mode != "" && r.mode != "--health" {
 		list_harnesses(r.mode == "--installed")
 		return
 	}
