@@ -33,14 +33,15 @@ Starting :: struct {
 	sid, ref: string,
 }
 Waiting :: struct {
+	sender:           string,
 	refs:             [dynamic]string,
 	operator, result: bool,
 	deadline:         int,
 }
 event_watchers: int
 Observing :: struct {
-	sid, after: string,
-	deadline:   int,
+	sid, after, cwd, scope, filter: string,
+	deadline:                       int,
 }
 Writing :: struct {
 	deadline: int,
@@ -99,6 +100,7 @@ Agent :: struct {
 	using io:    Stream,
 	pid:         p.pid_t,
 	sid, native: string,
+	resuming:    bool,
 	rpc:         int,
 	protocol:    int,
 	driver:      Driver,
@@ -230,9 +232,11 @@ release_wait :: proc(c: ^Client) {
 		delete(s.sid, heap)
 		delete(s.ref, heap)
 	case Observing:
+		delete(s.cwd, heap); delete(s.scope, heap); delete(s.filter, heap)
 		if s.after != "" {event_watchers -= 1; delete(s.after, heap)}
 		delete(s.sid, heap)
 	case Waiting:
+		delete(s.sender, heap)
 		for ref in s.refs {delete(ref, heap)}
 		delete(s.refs)
 	case Reading, Releasing, Writing, nil:
@@ -345,6 +349,7 @@ launch :: proc(s: Row, environment: []string) -> ^Agent {
 	x.pid = pid
 	x.sid = keep(s["id"])
 	x.native = keep(s["native"])
+	x.resuming = s["native"] != ""
 	x.driver = driver
 	x.state = Initializing{ms() + 60000}
 	if driver != .acp {native_start(x, provisional); return x}
@@ -490,6 +495,7 @@ serve :: proc() {
 	// until storage is ready and crash recovery is committed.
 	invalid_limits = !load_limits()
 	open_store()
+	drain_parents()
 	start_tick = time.tick_now()
 	if p.pipe(&termination) != .OK {return}
 	for fd in termination {configure(fd)}
@@ -500,6 +506,7 @@ serve :: proc() {
 	for {
 		// Compact live peers and rebuild poll slots together. A reply may
 		// release a waiter but cannot add a peer during this pass.
+		if len(dirty) > 0 {drain_parents()}
 		resize(&fds, 2)
 		fds[1] = {
 			fd     = termination[0],

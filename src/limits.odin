@@ -9,9 +9,9 @@ import p "core:sys/posix"
 // Read once, from the private daemon directory. An invalid file must
 // never silently enable a larger pool or release a live session.
 Limits :: struct {
-	workers, queue, total_queue, idle_seconds: int,
+	workers, queue, total_queue, idle_seconds, max_depth, descendants: int,
 }
-limits := Limits{128, 256, 4096, 0}
+limits := Limits{128, 256, 4096, 0, 8, 512}
 invalid_limits: bool
 
 load_limits :: proc() -> bool {
@@ -37,6 +37,11 @@ load_limits :: proc() -> bool {
 			cfg.queue = int(n)
 		case "total_queue":
 			cfg.total_queue = int(n)
+		case "max_depth":
+			if n > 64 {return false}
+			cfg.max_depth = int(n)
+		case "descendants":
+			cfg.descendants = int(n)
 		case "idle_seconds":
 			cfg.idle_seconds = int(n)
 		case:

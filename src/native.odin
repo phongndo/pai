@@ -153,6 +153,7 @@ native_ready :: proc(x: ^Agent, meta: Obj, models, levels: Arr, resume := true) 
 		x.sid,
 	)
 	event(x.sid, "", "ready")
+	if x.resuming {event(x.sid, "", "resumed")}
 	free_opening(x.state.(Opening))
 	x.state = Idle{}
 	commit_mailbox(x)

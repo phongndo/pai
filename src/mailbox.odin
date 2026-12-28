@@ -140,7 +140,7 @@ wake :: proc(c: ^Client, immediate := false) {
 	case Starting:
 		if !immediate && !dirty[state.sid] {return}
 		s := one(
-			"select id,native,driver,fork_id,status,error reason,failure,can_load,model,effort from visible left join settings using(id) where id=?",
+			"select id,name,objective,parent,native,driver,fork_id,status,error reason,failure,can_load,model,effort from visible left join settings using(id) where id=?",
 			state.sid,
 		)
 		if s["status"] == "starting" {return}
@@ -153,25 +153,8 @@ wake :: proc(c: ^Client, immediate := false) {
 		reply(c, public_row(s))
 		return
 	case Observing:
-		if !immediate && !dirty[state.sid] {return}
-		if state.after != "" {
-			rows := query(
-				"select seq,turn,kind,detail,at,data from events where id=? and seq>? order by seq limit 50",
-				state.sid,
-				state.after,
-			)
-			if len(rows) > 0 {
-				reply(
-					c,
-					Obj {
-						"id" = state.sid,
-						"cursor" = rows[len(rows) - 1]["seq"],
-						"events" = event_rows(rows[:]),
-					},
-				)
-			}
-			return
-		}
+		if !immediate && state.scope == "" && !dirty[state.sid] {return}
+		if state.after != "" {poll_feed(c, state); return}
 		s := one("select id,status,commands from visible where id=?", state.sid)
 		if !connected(s) {
 			fail(c, "command discovery unavailable", 1, .session_offline)
@@ -236,30 +219,24 @@ wake :: proc(c: ^Client, immediate := false) {
 wait_turns :: proc(c: ^Client, r: Request) {
 	until := 0
 	if r.timeout > 0 {until = ms() + r.timeout * 1000}
-	if r.mode != "" && r.mode != "--result" {
-		if (r.mode != "--commands" && r.mode != "--after") ||
-		   len(r.args) != 1 ||
-		   !valid_ref(r.args[0]) ||
-		   strings.contains(r.args[0], ":") {
-			fail(c, "event and command waits take one session ID", 2)
-			return
-		}
+	if r.mode == "--after" {watch(c, r, until); return}
+	if r.scope != "" || r.filter != "" {fail(c, "invalid wait mode", 2); return}
+	if r.mode == "--commands" {
+		if len(r.args) != 1 ||
+		   strings.contains(r.args[0], ":") {fail(c, "command wait takes one session", 2); return}
 		id := r.args[0]
-		if one("select id from sessions where id=? and cwd=?", id, r.cwd) == nil {
-			fail(c, "unknown session in this directory", 3, .session_not_found)
-			return
+		if session(id, r.cwd) ==
+		   nil {fail(c, "unknown session in this directory", 3, .session_not_found); return}
+		c.state = Observing {
+			sid      = keep(id),
+			deadline = until,
 		}
-		after := ""
-		if r.mode == "--after" {
-			if r.after != "0" && !valid_turn(r.after) {fail(c, "invalid event cursor", 2); return}
-			after = keep(r.after)
-			event_watchers += 1
-		}
-		c.state = Observing{keep(id), after, until}
 		wake(c, true)
 		return
 	}
+	if r.mode != "" && r.mode != "--result" {fail(c, "invalid wait mode", 2); return}
 	c.state = Waiting {
+		sender   = keep(r.sender),
 		operator = r.sender == "",
 		result   = r.mode == "--result",
 		refs     = make([dynamic]string, 0, len(r.args), heap),
@@ -288,6 +265,14 @@ wait_turns :: proc(c: ^Client, r: Request) {
 		append(&w.refs, keep(t["ref"]))
 	}
 	wake(c, true)
+	if live, ok := c.state.(Waiting); ok && r.sender != "" {
+		if a := agent(r.sender); a != nil && active(a) != nil {
+			if wait_cycle(
+				r.sender,
+				live.refs[:],
+			) {fail(c, "wait would depend on the caller's own turn", 1, .wait_cycle)}
+		}
+	}
 }
 
 create :: proc(c: ^Client, r: Request) {
@@ -313,6 +298,7 @@ create :: proc(c: ^Client, r: Request) {
 				r.open,
 			},
 		)
+		if r.name != "" {signature = cat(signature, ":", r.name)}
 		signature = fingerprint(signature)
 		receipt := one(
 			"select signature,id,ref from creations where cwd=? and sender=? and key=?",
@@ -328,6 +314,7 @@ create :: proc(c: ^Client, r: Request) {
 			return
 		}
 	}
+	if !can_delegate(c, r) {return}
 	switch r.driver {
 	case "acp", "codex", "claude", "pi":
 	case:
@@ -375,7 +362,7 @@ create :: proc(c: ^Client, r: Request) {
 	id := one("select lower(hex(randomblob(8))) id")["id"]
 	query("begin")
 	query(
-		"insert into sessions(id,cwd,parent,program,argv,driver,fork_id,commands) values(?,?,?,?,?,?,?,'')",
+		"insert into sessions(id,cwd,parent,program,argv,driver,fork_id,commands,name,objective) values(?,?,?,?,?,?,?,'',?,?)",
 		id,
 		r.cwd,
 		r.parent,
@@ -383,6 +370,8 @@ create :: proc(c: ^Client, r: Request) {
 		encode(r.args),
 		r.driver,
 		r.fork_id,
+		r.name,
+		r.objective,
 	)
 	if r.model != "" || r.effort != "" {
 		query(
@@ -437,7 +426,8 @@ Delivery :: union {
 delivery :: proc(r: Request) -> Delivery {
 	if r.turn != "" {return nil}
 	switch r.mode {
-	case "":
+	case "", "--wake":
+		if r.mode == "--wake" && r.key == "" {return nil}
 		if !valid_message(r.message) || r.option != "" || r.ticket != "" {return nil}
 		return Prompt{r.message, r.sender, r.key, "prompt"}
 	case "--compact":
@@ -457,7 +447,7 @@ delivery :: proc(r: Request) -> Delivery {
 	return nil
 }
 
-submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt) {
+submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt, r: Request) {
 	// Return the original receipt even after an ambiguous disconnect. A key
 	// never authorizes another attempt at agent-side effects.
 	if m.key != "" {
@@ -478,6 +468,33 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt) {
 			reply(c, Obj{"ref" = cat(s["id"], ":", t["turn"]), "status" = "accepted"})
 			return
 		}
+	}
+	if x == nil && r.mode == "--wake" {
+		if s["status"] != "offline" ||
+		   s["can_load"] != "1" ||
+		   (s["error"] != "released" && s["error"] != "idle release") ||
+		   closing(r.id) ||
+		   command_name(m.text) != "" ||
+		   one("select turn from turns where id=? and status='queued' limit 1", r.id) != nil {
+			fail(
+				c,
+				"wake needs a clean release, resume explicitly after reviewing interrupted work",
+				1,
+				.session_offline,
+			); return
+		}
+		if !admit(c, true, true, r.id) {return}
+		if launch(s, r.environment) ==
+		   nil {fail(c, "cannot wake worker", 1, .launch_failed); return}
+		query("begin")
+		query(
+			"update sessions set status='starting',error='',failure='',commands='' where id=?",
+			r.id,
+		)
+		ref := enqueue(r.id, m.sender, m.text, m.key)
+		query("commit")
+		reply(c, Obj{"ref" = ref, "status" = "accepted"})
+		return
 	}
 	if s["status"] == "starting" {fail(c, "session is starting", 1, .session_busy); return}
 	if x == nil || s["status"] != "idle" {
@@ -548,7 +565,9 @@ stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 	reply(c, Obj{"status" = "cancelling", "ref" = cat(r.id, ":", dec(work.turn))})
 }
 
-handle :: proc(c: ^Client, r: Request) {
+handle :: proc(c: ^Client, req: Request) {
+	r := req
+	if !resolve_names(c, &r) {return}
 	if (r.turn != "" && !valid_turn(r.turn)) || (r.source != "" && !valid_ref(r.source, true)) {
 		fail(c, "invalid turn reference", 2); return
 	}
@@ -565,23 +584,14 @@ handle :: proc(c: ^Client, r: Request) {
 		fail(c, "invalid model or effort", 2)
 		return
 	}
-	if r.cmd == "wait" && (len(r.args) == 0 || len(r.args) > 64) {
+	if r.cmd == "wait" && ((len(r.args) == 0 && r.scope != "--project") || len(r.args) > 64) {
 		fail(c, "invalid wait targets", 2)
 		return
 	}
 	switch r.cmd {
 	case "ls":
 		if r.mode == "--health" {health(c, r.cwd); return}
-		rows := query(
-			`select id,driver,parent,program,status,can_load,error reason,failure,
-			queued,active_ref,
-			(select max(turn) from turns t where t.id=s.id) latest
-			from visible s where cwd=? order by created desc`,
-			r.cwd,
-		)
-		sessions := make(Arr, 0, len(rows))
-		for row in rows {append(&sessions, public_row(row))}
-		reply(c, Obj{"sessions" = sessions})
+		list_sessions(c, r)
 	case "new":
 		create(c, r)
 	case "wait":
@@ -590,11 +600,11 @@ handle :: proc(c: ^Client, r: Request) {
 		s: Row
 		if r.cmd == "read" {
 			s = one(
-				"select id,native,driver,fork_id,status,active_ref,queued,error reason,failure,commands,protocol,can_load,model,effort from visible left join settings using(id) where id=? and cwd=?",
+				"select id,name,objective,parent,native,driver,fork_id,status,active_ref,queued,error reason,failure,commands,protocol,can_load,model,effort from visible left join settings using(id) where id=? and cwd=?",
 				r.id,
 				r.cwd,
 			)
-		} else if r.cmd == "send" && r.mode == "--resume" {
+		} else if r.cmd == "send" && (r.mode == "--resume" || r.mode == "--wake") {
 			s = session(r.id, r.cwd)
 		} else {
 			s = one("select id,status,commands from sessions where id=? and cwd=?", r.id, r.cwd)
@@ -610,7 +620,7 @@ handle :: proc(c: ^Client, r: Request) {
 			if r.mode == "--notify" {notify(c, r); return}
 			switch m in delivery(r) {
 			case Prompt:
-				submit(c, x, s, m)
+				submit(c, x, s, m, r)
 			case Choice:
 				if r.sender != "" {
 					fail(c, "only an operator can answer a live ticket", 1, .permission_denied)

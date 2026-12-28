@@ -22,7 +22,7 @@ def call(*args, code=0):
 
 
 def start(i):
-    new = ("new", "--key", str(i), "--", sys.executable, agent)
+    new = ("new", "--parent", parent, "--key", str(i), "--", sys.executable, agent)
     opened = call(*new)
     sid = opened["id"]
     held = call("send", sid, "--key", "active", "hold")["ref"]
@@ -61,19 +61,31 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     env = dict(os.environ, PAI_HOME=str(root / "state"), PAI_SESSION="")
     try:
-        call("ls")
+        parent = call("new", "--name", "lead", "--", sys.executable, agent)["id"]
         with ThreadPoolExecutor(12) as pool:
             t = time.perf_counter()
             rows = list(pool.map(start, range(count)))
-            sessions = {s["id"]: s for s in call("ls")["sessions"]}
+            sessions = {s["id"]: s for s in call("ls", "--children", "@lead")["sessions"]}
             assert len(sessions) == count
             assert all(sessions[s]["active_ref"] == h and sessions[s]["queued"] == "1"
                        for _, s, _, h, _, _ in rows)
             mid = time.perf_counter()
             print(f"{count} blocked workers + {count} queued turns in {mid-t:.2f}s", flush=True)
             shutdown()
-            assert len(call("ls")["sessions"]) == count
+            assert len(call("ls", "--children", "@lead")["sessions"]) == count
             list(pool.map(recover, rows))
+            cursor = "0"
+            seen = set()
+            for _ in range(2):
+                batch = call("wait", "@lead", "--children", "--event", "turn.completed",
+                             "--after", cursor, "--timeout", "3")
+                assert len(batch["events"]) == 50
+                for event in batch["events"]:
+                    assert int(event["seq"]) > int(cursor)
+                    cursor = event["seq"]
+                    seen.add(event["id"] + ":" + event["turn"])
+                assert cursor == batch["cursor"]
+            assert seen == {r[4] for r in rows}
             print(f"Recovered all in {time.perf_counter()-mid:.2f}s, no duplicate dispatch")
     finally:
         shutdown()

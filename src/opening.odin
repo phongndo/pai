@@ -144,6 +144,7 @@ opened :: proc(x: ^Agent, response: Obj) {
 		x.sid,
 	)
 	event(x.sid, "", "ready")
+	if x.resuming {event(x.sid, "", "resumed")}
 	free_opening(s^)
 	x.state = Idle{}
 	commit_mailbox(x)

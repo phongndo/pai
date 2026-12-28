@@ -58,7 +58,7 @@ permission_info :: proc(params: Obj) -> Obj {
 
 history :: proc(id, turn: string) -> Obj {
 	rows := query(
-		`select seq,turn,kind,detail,at,data from events where id=? and (?='' or turn=?)
+		`select id,seq,turn,kind,detail,at,data,event from feed where id=? and (?='' or turn=?)
 		order by seq desc limit 50`,
 		id,
 		turn,
@@ -109,6 +109,8 @@ event_rows :: proc(rows: []Row) -> Arr {
 		append(
 			&events,
 			Obj {
+				"id" = r["id"],
+				"event" = r["event"],
 				"seq" = r["seq"],
 				"turn" = r["turn"],
 				"kind" = kind,

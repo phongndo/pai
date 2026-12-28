@@ -18,7 +18,7 @@ shell_request :: proc(c: ^Client) {
 	frame := string(c.input[:])
 	end := strings.index_byte(frame, '\n')
 	if end < 0 && len(frame) < 12 {return}
-	if end < 4 || end > 10 || !strings.has_prefix(frame, "P4 ") {
+	if end < 4 || end > 10 || !strings.has_prefix(frame, "P5 ") {
 		fail(c, "invalid shell header", 2)
 		return
 	}

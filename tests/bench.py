@@ -33,7 +33,7 @@ def submit(**kwargs):
     sock = socket.socket(socket.AF_UNIX)
     sock.settimeout(10)
     sock.connect("pai.sock")
-    kwargs["cmd"] = "4/" + kwargs["cmd"]
+    kwargs["cmd"] = "5/" + kwargs["cmd"]
     sock.sendall(json.dumps({"cwd": os.getcwd(), "limit": 1, **kwargs}).encode() + b"\n")
     return sock
 
@@ -124,6 +124,29 @@ def burst():
     cli("stop", worker, "--close")
 
 
+def memory():
+    from concurrent.futures import ThreadPoolExecutor
+    from time import sleep
+    workers = [agent] + [cli("new", "--", sys.executable, peer)["id"] for _ in range(7)]
+    refs = [raw("send", w, "large")["ref"] for w in workers]
+    for ref in refs:
+        raw("wait", ref)
+
+    def fetch(ref):
+        assert len(raw("read", ref)["turns"][0]["result"]) == 6 * 131072
+
+    start = perf_counter_ns()
+    with ThreadPoolExecutor(8) as pool:
+        for _ in range(4):
+            list(pool.map(fetch, refs * 25))
+            print("RSS after 200 more 768 KiB replies", rss(), "KiB")
+    print(f"800 reads in {(perf_counter_ns()-start)/1e9:.2f}s")
+    for worker in workers:
+        cli("stop", worker, "--close")
+    sleep(1)
+    print("Released daemon RSS", rss(), "KiB")
+
+
 def stalled():
     other = cli("new", "--", sys.executable, peer)["id"]
     hold = raw("send", other, "hold")["ref"]
@@ -156,6 +179,9 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")
         agent = cli("new", "--", sys.executable, peer)["id"]
+        if "--memory" in sys.argv[2:]:
+            memory()
+            sys.exit(0)
         if "--shell" in sys.argv[2:]:
             ref = cli("send", agent, "ping")["ref"]
             cli("wait", ref)

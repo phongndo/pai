@@ -92,7 +92,7 @@ def invalid_delivery(sid):
             sock.connect("pai.sock")
         finally:
             os.chdir(here)
-        data = dict(cmd="4/send", id=sid, mode="--resume", message="never enqueue",
+        data = dict(cmd="5/send", id=sid, mode="--resume", message="never enqueue",
                     cwd=str(project.resolve()), limit=1)
         sock.sendall(json.dumps(data).encode() + b"\n")
         assert sock.makefile("rb").readline().startswith(b"2")
@@ -603,7 +603,7 @@ def drivers():
 
 
 def run():
-    assert call("--version")["version"] == "0.4.0"
+    assert call("--version")["version"] == "0.5.0"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
         assert all(r["sessions"] == [] for r in pool.map(lambda _: call("ls"), range(12)))
@@ -994,12 +994,72 @@ def resources():
     print("backpressure, dormant mailboxes, notifications and bounded cleanup passed")
 
 
+def coordination():
+    state.mkdir(mode=0o700)
+    (state/"limits.json").write_text('{"max_depth":1,"descendants":2}')
+    parent = new("", "--name", "lead", "--objective", "split review")
+    args = ("--name", "review", "--key", "first", "--parent", "@lead")
+    a = new("", *args)
+    b = new("", "--parent", parent)
+    assert a == new("", *args)
+    assert call("read", "@lead")["objective"] == "split review"
+    assert {s["id"] for s in call("ls", "--children", sender=parent)["sessions"]} == {a, b}
+    assert [s["id"] for s in call("ls", "--siblings", sender=b)["sessions"]] == [a]
+    for flags, reason, code in [
+        (("--parent", "@lead"), "delegation_limit", 1), (("--parent", b), "delegation_limit", 1),
+        (("--name", "lead"), "name_conflict", 2)]:
+        assert call("new", *flags, "--", sys.executable, agent, code=code)["error"]["code"] == reason
+    call("new", "--parent", parent, "--", sys.executable, agent, sender=b, code=1)
+    call("read", "@lead", cwd=root, code=3)
+    wait(send(parent, "ignore"))
+    held = send("@review", "hold")
+    blocked = send(b, "permission")
+    wait(blocked, 6)
+    event, = call("wait", "--children", "--event", "blocked", "--timeout", "2", sender=parent)["events"]
+    assert event["id"] == b and event["event"] == "permission.requested"
+    call("stop", blocked)
+    wait(blocked, 5)
+    call("wait", "@lead", "--children", "--event", "children.settled", "--timeout", "1", code=4)
+    live = send(b, "hold")
+    with ThreadPoolExecutor(2) as pool:
+        pending = pool.submit(call, "wait", live, "--timeout", "4", sender=a, code=5)
+        time.sleep(.15)
+        assert call("wait", held, "--timeout", "2", sender=b, code=1)["error"]["code"] == "wait_cycle"
+        call("stop", live)
+        pending.result()
+    call("stop", held)
+    wait(held, 5)
+    settled = call("wait", "@lead", "--event", "children.settled", "--timeout", "2")
+    assert len(settled["events"]) == 1
+    call("stop", a, "--close")
+    call("send", a, "--wake", "review", code=2)
+    wake = ("send", "@review", "--key", "once", "--wake", "review")
+    ref = call(*wake, sender=b)["ref"]
+    assert wait(ref)["status"] == "done" and read(ref)["sender"] == b
+    assert call(*wake, sender=b)["ref"] == ref
+    assert call("wait", "--project", "--event", "session.resumed", "--timeout", "2")["events"][0]["id"] == a
+    args = ("wait", "@lead", "--children", "--event", "completed", "--after", settled["cursor"], "--timeout", "3")
+    page = call(*args)
+    assert [e["id"] for e in page["events"]] == [a]
+    kill()
+    assert call(*args) == page and call(*wake, sender=b)["ref"] == ref
+    call("send", a, "--key", "new", "--wake", "x", code=1)
+    call("wait", "--project", "--event", "completed", "--timeout", "1", cwd=root, code=4)
+    print("names, scoped event replay, settlement, delegation limits, wait cycles and wake passed")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     project, state = root / "project", root / "state"
     project.mkdir()
     env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
     try:
+        state = root / "coord"
+        env["PAI_HOME"] = str(state)
+        coordination()
+        kill()
+        state = root / "state"
+        env["PAI_HOME"] = str(state)
         resources()
         kill()
         state = root / "regular"

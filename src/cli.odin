@@ -7,10 +7,10 @@ import "core:os"
 import "core:strings"
 import p "core:sys/posix"
 
-VERSION :: "0.4.0"
+VERSION :: "0.5.0"
 VERSION_JSON :: `{"schema_version":1,"version":"` + VERSION + `"}`
 HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
-  new [--key KEY] [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
+  new [--name NAME] [--objective TEXT] [--key KEY] [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
   new codex --fork ID              branch a whole native Codex thread
   new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
@@ -19,14 +19,17 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   send ID [--key KEY] --compact    compact an idle Codex or Pi session
   send ID --answer TICKET PICKS    answer questions by option number (1,2)
   send ID --select TICKET OPTION   answer a permission request
+  send ID --key KEY --wake TEXT    submit to a live or cleanly released worker
   send ID --resume                 load a disconnected session
   wait ID[:TURN] ... [--result] [--timeout SECONDS]   first completion or blocker
   wait ID --after SEQ [--timeout SECONDS]   next 1..50 events, oldest first
+  wait [ID] [--children | --project] [--event TYPE] [--after SEQ] [--timeout S]
   wait ID --commands [--timeout SECONDS]   wait for command discovery
   read ID[:TURN] [--limit N | --queue | --context | --capabilities | --commands | --config | --events | --packet]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   stop ID --prune KEEP             prune older settled turns after closing
   ls [--health]                    list sessions or check workers and limits
+  ls --children [ID] | --siblings [ID]  use @name in place of IDs
   ls --harnesses [--installed]      show known launch commands
   install skill [TARGET ...] [--list | --dry-run]   set up the Pai skill
   uninstall skill [TARGET ...] [--dry-run]         undo setup
@@ -101,6 +104,12 @@ parse :: proc(
 		switch r.cmd {
 		case "new":
 			switch flag {
+			case "--name":
+				if r.name != "" {return {}, "duplicate name", false}
+				r.name = take(&a) or_return
+				if !valid_name(
+					r.name,
+				) {return {}, "invalid name (1..64 letters, digits, _, . or -)", false}
 			case "--key":
 				if r.key != "" {return {}, "duplicate key", false}
 				r.key = take(&a) or_return
@@ -140,7 +149,14 @@ parse :: proc(
 				harness = flag
 			}
 		case "ls":
+			if r.scope != "" {return {}, "unexpected scope argument", false}
 			switch flag {
+			case "--children", "--siblings":
+				if r.mode != "" {return {}, "choose one list scope", false}
+				r.scope = flag
+				r.id = sender
+				if len(a) > 0 && a[0] != "--json" {r.id = take(&a) or_return}
+				if r.id == "" {return {}, "scope needs an ID or PAI_SESSION", false}
 			case "--health":
 				if r.mode != "" {return {}, "use --health on its own", false}
 				r.mode = flag
@@ -162,7 +178,7 @@ parse :: proc(
 				r.key = take(&a) or_return
 				if len(r.key) < 1 ||
 				   len(r.key) > 128 {return {}, "key must be 1..128 bytes", false}
-			case "--notify", "--steer":
+			case "--notify", "--steer", "--wake":
 				r.mode = flag
 				r.message = take(&a) or_return
 			case "--select", "--answer":
@@ -193,7 +209,12 @@ parse :: proc(
 				}
 			}
 		case "wait":
-			if flag == "--after" && r.mode == "" {
+			if (flag == "--project" || flag == "--children") && r.scope == "" {
+				r.scope = flag
+			} else if flag == "--event" && r.filter == "" {
+				r.filter = take(&a) or_return
+				if !known_topic(r.filter) {return {}, "unknown event filter", false}
+			} else if flag == "--after" && r.mode == "" {
 				r.mode = flag
 				r.after = take(&a) or_return
 				if r.after != "0" &&
@@ -236,9 +257,12 @@ parse :: proc(
 			return {}, "unexpected argument", false
 		}
 	}
-	if len(r.objective) + len(r.decisions) + len(r.artifacts) + len(r.open) > 0 &&
+	if len(r.decisions) + len(r.artifacts) + len(r.open) > 0 &&
 	   r.source == "" &&
 	   r.mode != "--packet" {return {}, "context fields need --packet or --from", false}
+	if r.cmd == "read" &&
+	   r.objective != "" &&
+	   r.mode != "--packet" {return {}, "objective needs --packet", false}
 	switch r.cmd {
 	case "new":
 		if r.fork_id != "" {
@@ -267,21 +291,33 @@ parse :: proc(
 		if r.mode != "" &&
 		   r.mode != "--notify" &&
 		   r.mode != "--compact" &&
+		   r.mode != "--wake" &&
 		   r.key != "" {return {}, "--key requires a message", false}
 		if (r.turn != "") !=
 		   (r.mode ==
 				   "--steer") {return {}, "only --steer takes and requires an exact turn", false}
-		if r.mode == "" && !valid_message(r.message) {
+		if r.mode == "--wake" &&
+		   r.key == "" {return {}, "--wake requires --key before the message", false}
+		if (r.mode == "" || r.mode == "--wake") && !valid_message(r.message) {
 			return {}, "message must be 1..65536 bytes of UTF-8 text without NUL", false
 		}
 	case "wait":
-		if len(refs) < 1 || len(refs) > 64 {return {}, "wait needs 1..64 turn references", false}
+		if r.scope != "" || r.filter != "" {
+			if r.mode != "" && r.mode != "--after" {return {}, "invalid event mode", false}
+			r.mode = "--after"
+			if r.after == "" {r.after = "0"}
+			if r.scope == "--project" {
+				if len(refs) != 0 {return {}, "--project takes no ID", false}
+			} else if len(refs) == 0 && sender != "" {append(&refs, sender)}
+		}
+		if (len(refs) < 1 && r.scope != "--project") ||
+		   len(refs) > 64 {return {}, "wait needs 1..64 turn references", false}
 		r.args = refs[:]
 	case "read", "ls", "stop":
 	case:
 		return {}, "unknown command, see pai --help", false
 	}
-	if r.cmd == "new" || r.mode == "--resume" {
+	if r.cmd == "new" || r.mode == "--resume" || r.mode == "--wake" {
 		if !local {return {}, "launch requires the executable", false}
 		r.environment = os.environ(context.allocator) or_else nil
 		if r.environment == nil {return {}, "unable to read process environment", false}
@@ -325,6 +361,8 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 				str(s["id"]),
 				str(s["status"]),
 				str(s["program"]),
+				str(s["name"]),
+				str(s["objective"]),
 				cat("parent=", str(s["parent"])),
 				cat("queued=", str(s["queued"])),
 				str(s["active_ref"]),

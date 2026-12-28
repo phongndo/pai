@@ -153,6 +153,12 @@ open_store :: proc() {
 			"alter table sessions add column driver text not null default 'acp' check(driver in ('acp','codex','claude','pi'))",
 		)
 	}
+	if one("select name from pragma_table_info('sessions') where name='name'") == nil {
+		query("alter table sessions add column name text not null default ''")
+		query("alter table sessions add column objective text not null default ''")
+	}
+	query("create unique index if not exists named on sessions(cwd,name) where name!=''")
+	query("create index if not exists children_by_parent on sessions(parent)")
 	if one("select name from pragma_table_info('sessions') where name='fork_id'") == nil {
 		query("alter table sessions add column fork_id text not null default ''")
 	}
@@ -164,8 +170,22 @@ open_store :: proc() {
 		sqlite3_exec(
 			db,
 			`
-		insert into events(id,turn,kind,detail)
-			select id,turn,'uncertain','daemon restarted' from turns where status in ('running','cancelling');
+		create table if not exists settling(id text primary key);
+        create temp trigger check_parent after update of status on turns
+          when new.status not in ('queued','running','cancelling')
+          begin insert or ignore into settling select parent from sessions where id=new.id and parent!='';end;
+        create temp view sources as select id,cwd,parent from sessions;
+        create temp view feed as select e.*, case kind
+            when 'created' then 'session.created' when 'ready' then 'session.ready'
+            when 'resumed' then 'session.resumed' when 'offline' then 'session.closed'
+            when 'queued' then 'turn.queued' when 'running' then 'turn.started'
+            when 'done' then 'turn.completed' when 'failed' then case when turn='' then 'session.failed' else 'turn.failed' end
+            when 'uncertain' then 'turn.uncertain' when 'cancelled' then 'turn.cancelled' when 'incomplete' then 'turn.incomplete'
+            when 'permission' then 'permission.requested' when 'question' then 'question.requested'
+            when 'notification' then 'message.received' when 'children_settled' then 'children.settled'
+            else kind end event from events e;
+        insert into events(id,turn,kind,detail)
+            select id,turn,'uncertain','daemon restarted' from turns where status in ('running','cancelling');
 		update turns set status='uncertain', reason='daemon restarted' where status in ('running','cancelling');
 		insert into events(id,turn,kind,detail)
 			select id,'',case when native='' then 'failed' else 'offline' end,'daemon restarted'
@@ -196,7 +216,7 @@ open_store :: proc() {
 		-- Session availability belongs to the session. Active work and permission
 		-- status are projections, never a second writable copy of a turn state.
 		create temp view visible as
-			select s.rowid created,s.id,s.native,s.parent,s.fork_id,s.cwd,s.program,s.error,s.failure,s.driver,s.protocol,s.can_load,s.commands,
+			select s.rowid created,s.id,s.name,s.objective,s.native,s.parent,s.fork_id,s.cwd,s.program,s.error,s.failure,s.driver,s.protocol,s.can_load,s.commands,
 			(select s.id||':'||turn from turns t where t.id=s.id and t.status in ('running','cancelling')) active_ref,
 			(select count(*) from turns t where t.id=s.id and t.status='queued') queued,
 			case when exists (select 1 from pending p where p.id=s.id) then (select kind from pending p where p.id=s.id order by ticket limit 1)
