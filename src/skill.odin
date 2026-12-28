@@ -38,6 +38,21 @@ marked :: proc(body: string) -> string {
 	)
 }
 
+// 0.5.0 installed these exact bytes without a checksum trailer. Keep
+// this digest fixed across upgrades. Edited or unowned files stay put.
+PI_050 :: "a84b910a62a03795ee8b223c31bac1d44392628a34c8ef89b631af1717580c5c"
+PI_MARK :: "\n// Installed by pai v1 sha256="
+
+marked_pi :: proc(body: string) -> string {
+	return cat(body, PI_MARK, fingerprint(body), "\n")
+}
+
+owned_pi :: proc(data: string) -> bool {
+	marker := strings.last_index(data, PI_MARK)
+	if marker < 0 {return fingerprint(data) == PI_050}
+	return marker > 0 && data == marked_pi(data[:marker])
+}
+
 install_file :: proc(full: string, remove, dry: bool, bridge := "") -> string {
 	last := strings.last_index_byte(full, '/')
 	if last <= 0 {return "invalid_path"}
@@ -47,8 +62,11 @@ install_file :: proc(full: string, remove, dry: bool, bridge := "") -> string {
 	// HOME itself may resolve through /var or /tmp on macOS. Do not
 	// follow symlinks below that trusted root.
 	base, tail := "/", path
-	home := env("HOME")
-	if strings.has_prefix(path, cat(home, "/")) {base = home; tail = path[len(home):]}
+	home := strings.trim_right(env("HOME"), "/")
+	if home != "" && (path == home || strings.has_prefix(path, cat(home, "/"))) {
+		base = home
+		tail = path[len(home):]
+	}
 	parent := p.open(cs(base), {.DIRECTORY})
 	if parent < 0 {return "error"}
 	defer p.close(parent)
@@ -104,8 +122,8 @@ install_file :: proc(full: string, remove, dry: bool, bridge := "") -> string {
 		if !remove {body = marked(SKILL)}
 	case "pi":
 		extension :: #load("pi-bridge.ts", string)
-		if exists && data != extension {return "conflict"}
-		if !remove {body = extension}
+		if exists && !owned_pi(data) {return "conflict"}
+		if !remove {body = marked_pi(extension)}
 	case:
 		valid: bool
 		body, valid = bridge_json(bridge, data, remove)

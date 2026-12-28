@@ -1,5 +1,6 @@
 """Black-box tests of the installed executable and real IPC and ACP streams."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1004,6 +1005,85 @@ def resources():
     print("backpressure, dormant mailboxes, notifications and bounded cleanup passed")
 
 
+def pi_upgrades(path, installed):
+    marker = b"\n// Installed by pai v1 sha256="
+    body, checksum = installed.rsplit(marker, 1)
+    assert checksum == hashlib.sha256(body).hexdigest().encode() + b"\n"
+    # The original 0.5.0 installer emitted the raw extension.
+    previous = b"// example earlier version\n"
+    signed = previous + marker + hashlib.sha256(previous).hexdigest().encode() + b"\n"
+    for old in (body, signed):
+        path.write_bytes(old)
+        assert call("install", "pi", "--dry-run")["targets"][0]["bridge_status"] == "would_update"
+        assert path.read_bytes() == old
+        assert call("install", "pi")["targets"][0]["bridge_status"] == "updated"
+        assert path.read_bytes() == installed
+        path.write_bytes(old)
+        assert call("uninstall", "pi")["targets"][0]["bridge_status"] == "removed"
+        assert not path.exists()
+        call("install", "pi")
+    for modified in (body + b"// user edit", b"// user edit\n" + installed, previous):
+        path.write_bytes(modified)
+        for action in ("install", "uninstall"):
+            assert call(action, "pi", code=1)["targets"][0]["bridge_status"] == "conflict"
+            assert path.read_bytes() == modified
+    path.write_bytes(installed)
+    call("install", "pi")
+
+
+def config_roots():
+    # Simulate macOS /tmp (a symlink) even in a Linux sandbox.
+    physical = root / "physical"
+    physical.mkdir(mode=0o700)
+    alias = root / "alias"
+    alias.symlink_to(physical, target_is_directory=True)
+    previous = env.copy()
+    try:
+        for key, target in [("CLAUDE_CONFIG_DIR", "claude"), ("CODEX_HOME", "codex")]:
+            for suffix, subdir in [("", alias), ("///", alias / "tool")]:
+                env.update(HOME=str(alias) + suffix)
+                env[key] = str(subdir)
+                installed = call("install", target)["targets"][0]
+                assert Path(installed["bridge_path"]).exists()
+                call("uninstall", target)
+                assert not Path(installed["bridge_path"]).exists()
+            (physical / target).symlink_to(physical / "tool", target_is_directory=True)
+            env[key] = str(alias / target)
+            call("install", target, code=1)
+        # A sibling with the same name prefix is outside the trusted root.
+        env.update(HOME=str(alias), CODEX_HOME=str(alias) + "-other")
+        Path(env["CODEX_HOME"]).symlink_to(physical, target_is_directory=True)
+        call("install", "codex", code=1)
+    finally:
+        env.clear()
+        env.update(previous)
+
+
+def large_observations():
+    limit = 4 * 1024 * 1024
+    accepted = []
+    for i, size in enumerate((65536, 65537, 1048576, limit, limit+1)):
+        name = "claude" if i % 2 else "codex"
+        # Put the important fields after the answer and include nested
+        # lookalikes that must be skipped by the metadata decoder.
+        payload = json.dumps(dict(last_assistant_message="!", nested={"cwd": "/", "session_id":"bad"},
+                                  cwd=str(project.resolve()), session_id="private-test-"+str(i),
+                                  hook_event_name="Stop")).encode()
+        body = payload.replace(b"!", b"private-body" + b"x" * (size - len(payload) - 11), 1)
+        assert len(body) == size
+        response = subprocess.run([pai,"hook","ingest",name,"Stop"], cwd=project, env=env,
+                                  input=body, capture_output=True, timeout=6)
+        assert not response.returncode and not response.stdout and not response.stderr
+        if size <= limit:
+            accepted.append(name)
+    page = call("wait","--project","--event","native.stopped","--timeout","2")
+    assert [e["detail"] for e in page["events"]] == accepted
+    assert len({e["id"] for e in page["events"]}) == len(accepted)
+    assert "private-" not in json.dumps(page)
+    assert all(b"private-" not in f.read_bytes() for f in state.glob("pai.db*"))
+    print("observer sizes at 64 KiB, 1 MiB and 4 MiB, metadata isolation and over-limit drop passed")
+
+
 def integrations():
     home = root / "integrations"
     home.mkdir()
@@ -1039,6 +1119,8 @@ def integrations():
         call("install", "--all")
         assert all(f.read_bytes() == before[n] for n, f in bridges.items())
         assert "1.000000000000000001" in settings.read_text()
+        pi_upgrades(bridges["pi"], before["pi"])
+        config_roots()
         assert not state.exists()
         # Replay the installed command lines as the actual harness would.
         import shlex
@@ -1071,6 +1153,7 @@ def integrations():
         call("send", external[0]["id"], "forbidden", code=3)
         kill()
         assert call("ls", "--external")["external"] == external
+        large_observations()
         # Preserve an unrelated edit made after installation.
         edited = json.loads(bridges["codex"].read_text())
         edited["extra"] = [42]

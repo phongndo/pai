@@ -1,7 +1,7 @@
 #+feature dynamic-literals
 package pai
 
-import "core:c"
+import "core:encoding/json"
 import "core:os"
 import "core:strings"
 import p "core:sys/posix"
@@ -49,28 +49,33 @@ ingest :: proc(a: []string) {
 	passive = true
 	p.signal(.SIGALRM, ignore_bridge_failure)
 	p.alarm(3)
-	buf := make([]byte, 65537)
-	n := 0
-	for n < len(buf) {
-		k := p.read(0, raw_data(buf[n:]), c.size_t(len(buf[n:])))
+	// A Stop envelope can contain a whole answer. Grow on demand up to
+	// the harness frame limit, then decode only the routing metadata.
+	buf: [dynamic]byte
+	block: [16384]byte
+	for {
+		k := p.read(0, &block[0], len(block))
 		if k < 0 && p.errno() == .EINTR {continue}
-		if k < 0 {return}
+		if k < 0 || len(buf) + int(k) > MAX_FRAME {return}
 		if k == 0 {break}
-		n += int(k)
+		append(&buf, ..block[:int(k)])
 	}
-	if n == 0 || n == len(buf) {return}
-	input := obj(decode(string(buf[:n])))
-	id, event_name := str(input["session_id"]), str(input["hook_event_name"])
+	input: struct {
+		cwd, session_id, hook_event_name:         string,
+		conversationId, sessionId, hookEventName: string,
+	}
+	if json.unmarshal_string(string(buf[:]), &input, .JSON) != nil {return}
+	id, event_name := input.session_id, input.hook_event_name
 	switch name {
 	case "agy":
-		id = str(input["conversationId"]); event_name = str(input["hookEventName"])
+		id = input.conversationId; event_name = input.hookEventName
 	case "grok":
-		id = str(input["sessionId"]); event_name = str(input["hookEventName"])
+		id = input.sessionId; event_name = input.hookEventName
 	case "copilot":
-		id = str(input["sessionId"]); event_name = kind
+		id = input.sessionId; event_name = kind
 	}
 	cwd := os.getwd(context.allocator) or_else ""
-	reported := str(input["cwd"])
+	reported := input.cwd
 	if event_name != kind ||
 	   cwd == "" ||
 	   len(id) < 1 ||
