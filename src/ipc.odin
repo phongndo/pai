@@ -75,6 +75,18 @@ valid_message :: proc(s: string) -> bool {
 	return len(s) > 0 && len(s) <= 65536 && utf8.valid_string(s) && !strings.contains(s, "\x00")
 }
 
+read_bounded :: proc(fd: p.FD, limit: int) -> (string, bool) {
+	buf: [dynamic]byte
+	chunk: [16384]byte
+	for {
+		n := p.read(fd, &chunk[0], len(chunk))
+		if n < 0 && p.errno() == .EINTR {continue}
+		if n < 0 || len(buf) + int(n) > limit {return "", false}
+		if n == 0 {return string(buf[:]), true}
+		append(&buf, ..chunk[:int(n)])
+	}
+}
+
 address :: proc() -> (a: p.sockaddr_un) {
 	a.sun_family = .UNIX
 	for b, i in "pai.sock" {a.sun_path[i] = c.char(b)}

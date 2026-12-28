@@ -252,6 +252,7 @@ def remote():
     launch.write_text(f"""#!{sys.executable}
 import os, sys
 assert 'TEST_CLIENT' not in os.environ and sys.argv[1:] == ['acp']
+assert os.environ['PWD'] == os.getcwd()
 os.execv(sys.executable, [sys.executable, {agent!r}])
 """)
     launch.chmod(0o700)
@@ -287,6 +288,8 @@ sys.exit(run.returncode)
         prefix = ("--host", "mini")
         for bad in ("-option", "a;echo", "x y", "x@y@z", "a/b", "", "@foo"):
             call("--host", bad, "ls", code=2)
+        call("read", "src/cli.odin", code=2)
+        call("wait", "user@mini/@invalid/name", code=2)
         call(*prefix, "install", "agy", code=2)
         call(*prefix, "hook", "ls", code=2)
         call(*prefix, "new", "agy", sender="managed", code=1)
@@ -308,6 +311,7 @@ sys.exit(run.returncode)
         assert opened["native"] == "native-" + sid.split("/")[1]
         assert call(*args)["id"] == sid
         assert call(*prefix, "ls")["sessions"][0]["id"] == sid
+        assert call("ls", *prefix)["sessions"][0]["id"] == sid
         assert call(*prefix, "ls", "--health")["workers"][0]["id"] == sid
         assert call("read", "mini/@mine", "--capabilities")["id"] == sid
         # A lost reply cannot cause automatic failover or a dispatch retry.

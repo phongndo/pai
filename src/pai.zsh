@@ -15,7 +15,7 @@ if zmodload -F zsh/net/socket b:zsocket && zmodload -F zsh/stat b:zstat &&
     # text (including paths and slash commands) stays on the fast path.
     local target=$2
     [[ $1 == --json ]] && target=$3
-    if [[ $target == */* || ( $verb == (ls|wait) && $* == */* ) ]]; then
+    if [[ $target == --host || $target == */* || ( $verb == (ls|wait) && $* == */* ) ]]; then
       command pai "$@"; return
     fi
     # Launch, stdin and discovery need the calling process.

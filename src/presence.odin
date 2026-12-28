@@ -75,21 +75,14 @@ ingest :: proc(a: []string) {
 	p.alarm(3)
 	// A Stop envelope can contain a whole answer. Grow on demand up to
 	// the harness frame limit, then decode only the routing metadata.
-	buf: [dynamic]byte
-	block: [16384]byte
-	for {
-		k := p.read(0, &block[0], len(block))
-		if k < 0 && p.errno() == .EINTR {continue}
-		if k < 0 || len(buf) + int(k) > MAX_FRAME {return}
-		if k == 0 {break}
-		append(&buf, ..block[:int(k)])
-	}
+	body, ok := read_bounded(0, MAX_FRAME)
+	if !ok {return}
 	input: struct {
 		cwd, session_id, hook_event_name:         string,
 		conversationId, sessionId, hookEventName: string,
 		workspacePaths:                           []string,
 	}
-	if json.unmarshal_string(string(buf[:]), &input, .JSON) != nil {return}
+	if json.unmarshal_string(body, &input, .JSON) != nil {return}
 	id, event_name := input.session_id, input.hook_event_name
 	switch name {
 	case "agy":

@@ -27,6 +27,13 @@ turn=$(pai send "$worker" 'Review src/store.odin for restart races. No edits. Re
 pai --json wait "$turn" --result --timeout 120
 ```
 
+- For an authorized remote job, verify the target checkout and revision first.
+  `pai ls --host mini --installed` checks the target's tools. Use `pai new --host mini agy`
+  and keep the returned `mini/ID` and `mini/ID:TURN` intact. Pai uses the same path
+  below the remote home. For a different layout, repeat `--host mini --cwd DIR`
+  before each command. One host per wait. A missing directory requires setup
+  outside Pai. Never retry uncertain work elsewhere. Only standalone callers
+  can select another host. Managed workers delegate locally on their host.
 - For many calls in one existing Zsh, load `eval "$(pai --shell zsh)"` once.
   It reuses the daemon with the same CLI. Skip setup for one-off commands.
 - Use `pai --json read "$worker" --capabilities` when a task needs a specific feature.

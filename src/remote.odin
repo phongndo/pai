@@ -2,6 +2,7 @@
 package pai
 
 import "core:c"
+import "core:c/libc"
 import "core:encoding/json"
 import "core:os"
 import "core:strings"
@@ -21,9 +22,13 @@ remote_verb :: proc(cmd: string) -> bool {
 remote_options :: proc(args: ^[]string) -> (host, directory: string) {
 	a := args^
 	if len(a) == 0 {return}
-	// Also accept "new --host HOST" at the point of placement.
-	creating := a[0] == "new"
-	if creating {a = a[1:]}
+	// Accept --host immediately before or after the verb, never in
+	// prompt text or the adapter argument list.
+	verb := a[0]
+	if verb != "--host" {
+		if len(a) < 2 || a[1] != "--host" || !remote_verb(verb) {return}
+		a = a[1:]
+	}
 	if len(a) == 0 || a[0] != "--host" {return}
 	if len(a) < 2 || a[1] == "" {die("--host requires an SSH destination")}
 	host = a[1]
@@ -34,10 +39,11 @@ remote_options :: proc(args: ^[]string) -> (host, directory: string) {
 		a = a[2:]
 	}
 	if len(a) > 0 && a[0] == "--json" {machine = true; a = a[1:]}
-	if creating {
-		// Reuse the last consumed flag slot for the verb.
-		a = args^[len(args^) - len(a) - 1:]
-		a[0] = "new"
+	if verb != "--host" {
+		rest := make([]string, 1 + len(a))
+		rest[0] = verb
+		copy(rest[1:], a)
+		a = rest
 	}
 	args^ = a
 	return
@@ -53,9 +59,18 @@ destination :: proc(r: ^Request, explicit: string) -> string {
 		i := strings.index_byte(ref^, '/')
 		if i < 0 {bare^ = true; return}
 		h, tail := ref^[:i], ref^[i + 1:]
-		if h == "" ||
-		   !valid_ref(tail) ||
-		   strings.contains(tail, "/") {die("invalid host reference")}
+		// Accidentally supplying a path like src/cli.odin must not
+		// initiate a connection. Require a canonical Pai address.
+		id, _ := ref_parts(tail)
+		if h == "" || !valid_ref(tail) {die("invalid host reference")}
+		if id[0] == '@' {
+			if !valid_name(id[1:]) {die("invalid remote name")}
+		} else {
+			if len(id) != 16 {die("expected HOST/ID or HOST/@name")}
+			for b in id {
+				if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') {die("invalid remote ID")}
+			}
+		}
 		if host^ != "" && host^ != h {die("one host per invocation")}
 		host^ = h
 		ref^ = tail
@@ -89,6 +104,7 @@ remote_directory :: proc(cwd, override: string) -> string {
 	if strings.has_prefix(home, "/") {
 		physical := p.realpath(cs(home))
 		if physical != nil {
+			defer libc.free(rawptr(physical))
 			root := strings.trim_right(string(physical), "/")
 			if cwd == root {return "."}
 			if strings.has_prefix(cwd, cat(root, "/")) {return cwd[len(root) + 1:]}
@@ -97,23 +113,11 @@ remote_directory :: proc(cwd, override: string) -> string {
 	die("outside HOME, specify --host HOST --cwd DIR")
 }
 
-read_remote :: proc(fd: p.FD, limit: int) -> (string, bool) {
-	buf: [dynamic]byte
-	chunk: [16384]byte
-	for {
-		n := p.read(fd, &chunk[0], len(chunk))
-		if n < 0 && p.errno() == .EINTR {continue}
-		if n < 0 || len(buf) + int(n) > limit {return "", false}
-		if n == 0 {return string(buf[:]), true}
-		append(&buf, ..chunk[:int(n)])
-	}
-}
-
 // Only the remote CLI sees its login environment. Never accept an
 // environment, operator override or nested routing instructions on stdin.
 serve_remote :: proc() {
 	machine = true
-	body, ok := read_remote(0, MAX_FRAME)
+	body, ok := read_bounded(0, MAX_FRAME)
 	r: Request
 	if !ok ||
 	   !utf8.valid_string(body) ||
@@ -142,7 +146,9 @@ serve_remote :: proc() {
 	if p.chdir(cs(path)) !=
 	   .OK {die("remote workspace unavailable, prepare the checkout first", 3, .workspace_unavailable)}
 	r.cwd = os.getwd(context.allocator) or_else ""
-	if r.cwd == "" {die("remote workspace unavailable", 3, .workspace_unavailable)}
+	if r.cwd == "" || os.set_env("PWD", r.cwd) != nil {
+		die("remote workspace unavailable", 3, .workspace_unavailable)
+	}
 	execute_here(r)
 }
 
@@ -221,7 +227,7 @@ call_remote :: proc(host, dir: string, request: Request) -> ! {
 	}
 	p.shutdown(fd, .WR)
 	// History can exceed the single harness frame limit after JSON escaping.
-	reply, ok := read_remote(fd, 16 * 1024 * 1024)
+	reply, ok := read_bounded(fd, 16 * 1024 * 1024)
 	p.close(fd)
 	status: c.int
 	for p.waitpid(pid, &status, {}) < 0 {

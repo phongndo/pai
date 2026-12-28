@@ -38,6 +38,51 @@ filenames without embedding temporary build directories or the Odin toolchain
 path. Check the runtime closure with `nix path-info -Sh ./result`
 and verify the build with `nix build --rebuild`.
 
+## Run a worker on another machine
+
+Install Pai on both machines. The first command on the target starts its
+local daemon. Use an existing SSH alias or `user@host`. A Rex label works
+here only if OpenSSH also knows that name. A tailnet hostname works with
+the same SSH setup. Pai adds no network listener or host registry.
+
+If you work in `~/code/app` on the laptop, prepare `~/code/app` on the
+other machine first. Check the revision and any local edits separately.
+Pai checks that the directory is accessible. It never clones, syncs or
+verifies a repository, and never falls back to your local checkout.
+
+```sh
+pai ls --host mini --installed
+worker=$(pai new --host mini --key review-42 agy)
+turn=$(pai send "$worker" --key check-42 'Review the queue code. No edits.')
+pai wait "$turn" --result --timeout 120
+pai stop "$worker" --close
+```
+
+- Addresses look like `mini/0123456789abcdef` and `mini/0123456789abcdef:7`.
+  Keep them intact for follow-ups. `mini/@name` also works. JSON replies from
+  the host include `host`. Native IDs, tickets, cursor values and message text
+  retain their original meaning.
+- For another layout, repeat `--host mini --cwd code/other` before the verb
+  for **every** call. A relative directory starts at the remote home. An
+  absolute path is also accepted. Use `--cwd` when the caller is outside HOME.
+  The address identifies a host and session. Workspace checks still apply.
+- One invocation targets one host. Wait on separate hosts concurrently from
+  the caller. Parent links, forks, handoffs, event feeds and approvals stay
+  on the selected host. A standalone agent or operator can dispatch remotely.
+  A Pai-managed worker or hook cannot use this transport to obtain a fresh
+  operator identity. Start a coordinator on the target for local delegation.
+- The target needs `pai` and the harness on its noninteractive SSH PATH,
+  an existing native login and a trusted host key. Pai uses the system SSH
+  client in batch mode with forwarding disabled. Use OpenSSH connection
+  sharing for frequent calls. Each invocation carries a single request over
+  standard input. Blocking waits use one call. The target resolves tools,
+  configuration and launch environment locally.
+- Keep retry keys stable. A lost reply to `new`, `send` or `stop` may mean
+  the operation already ran. Inspect the same workspace and host. An SSH
+  disconnect does not cancel accepted work. For `workspace_unavailable`,
+  prepare the directory before retrying. Remote setup, install and callback
+  management remain separate from the six primitives.
+
 ## Install integrations
 
 Run `pai install` for the picker, or name the harnesses. Each selected
@@ -703,8 +748,8 @@ a reviewed summary to `pai send ID -`. No hidden reasoning or provider state is 
 - Pai uses a Unix socket, an exclusive file lock and SQLite WAL with full synchronous
   commits under `~/.pai`. Override with an absolute `PAI_HOME`. The directory must
   be private to its owner (0700). Keep it on local storage. All projects normally share
-  one daemon. To access another host, run the same commands in its workspace through
-  an existing remote shell or Rex session. Pai opens no TCP port.
+  one daemon. Use [`--host`](#run-a-worker-on-another-machine) or run the CLI in
+  the target workspace through Rex. Pai opens no TCP port.
 - The OS user is the trust boundary. Directory checks and sender labels prevent
   accidental mix-ups among cooperating agents. A process with the same account
   can access its files, change directory or remove environment variables.

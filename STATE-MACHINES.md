@@ -68,6 +68,22 @@ An event page returns 0 even if it describes failure. The [Zsh client](src/pai.z
 can fall back to the [executable](src/ipc.odin) before writing. After a lost
 mutation reply, inspect the receipt or reuse the original key.
 
+### Remote invocation
+
+[Routing](src/remote.odin) resolves one destination from `--host` or a
+qualified address. A local command goes straight to the local runtime.
+A remote invocation goes through the following steps.
+
+1. Reject mixed hosts and managed identities. Map the caller's physical
+   workspace below HOME or use an explicit target directory.
+2. Send one bounded request over SSH. Only the target resolves the program,
+   sets the launch environment and calls its daemon. An absent workspace
+   fails before launch.
+3. Check the complete JSON reply and exit status. Qualify Pai addresses and
+   leave native data untouched. A lost mutation reply is `delivery_uncertain`.
+   Inspect or retry with the same key on the original host. There is no
+   automatic rerouting, replay or local fallback.
+
 ### How wait-any avoids deadlock
 
 ```text
