@@ -33,7 +33,11 @@ pai stop "$worker" --close
 
 Copy `result/bin/pai` to a machine of the same OS and architecture to run without Nix.
 The macOS package uses libSystem and the system SQLite (3.38+). The Linux
-package is statically linked, including SQLite.
+package is statically linked, including SQLite. Packaged builds retain diagnostic
+filenames without embedding temporary build directories or the Odin toolchain
+path. On Apple Silicon this reduced the Nix closure (package and all referenced
+store paths) from 1.5 GiB to 495 KiB. Check it with `nix path-info -Sh ./result`
+and verify the build with `nix build --rebuild`.
 The optional [Agent Skill](skills/pai/SKILL.md) ships in `result/share/pai/skills/pai/`.
 Copy that directory to the harness's skill search path. Pai never edits the harness's configuration.
 
@@ -306,7 +310,9 @@ package builds a smaller static archive from the pinned SQLite sources.
 The test suite runs actual subprocesses and IPC, including
 a nested agent invoking Pai, overlapping clients, permission races, lost sessions,
 a forced daemon crash and an explicit reload. No provider or network is required
-to run the tests. The Intel macOS output uses the 26.05 package set and LLVM 21.
+to run the tests. Intel macOS uses the 26.05 SDK and LLVM 21 with the same
+pinned Odin release as the other targets. Independent `nix build --rebuild`
+comparisons matched on both macOS targets and x86-64 Linux.
 
 Tested on 2026-12-28 with native Apple Silicon and x86-64 Linux, and with Intel
 macOS binaries under Rosetta. Linux ARM64 was type-checked and the flake evaluated
@@ -316,13 +322,19 @@ for all four systems. Native Linux ARM64 execution remains unverified.
 
 | Harness | Observed |
 | --- | --- |
-| Antigravity 1.6.4, Vercel FX 0.0.21, codex-acp 2.9.0, GitHub Copilot CLI 1.0.118 | Prompt, native reload and recall of a random marker passed. FX and Copilot also failed to reload empty sessions. FX returned session not found on both builds. |
+| Antigravity 1.6.4, Vercel FX 0.0.21, codex-acp 2.9.0, GitHub Copilot CLI 1.0.118 | Prompt, native reload and recall of a random marker passed. FX and Copilot could not reload empty sessions. |
 | claude-agent-acp 0.114.0, pi-acp 0.0.36 with Pi 1.12.0, OpenCode 2.6.7, Kilo 7.8.32 | Created sessions, advertised commands and reloaded. Prompts needed provider authentication. |
 | Grok Build 1.0.104, Muse Code 1.4.28, Kiro, Qwen Code, Cline 3.0.77 | Authentication required before a session could be created. |
 | Legacy Gemini CLI and Cursor CLI | Both required authentication during session creation. |
 | Goose 1.60.2 | Initialized, then returned ACP error -32603 during session creation. |
 | Mistral Vibe 3.1.5 | Session startup timed out after 60 seconds. |
 | Other shortcuts | No live validation yet. |
+
+A separate ACP check reproduced the empty-session limitation outside Pai.
+FX and Copilot both exited cleanly on EOF, then rejected the original empty
+ID with session not found (FX -32602, Copilot -32002). Keep a fresh session
+live until its first real task. Pai never submits a dummy prompt or silently
+creates a replacement.
 
 An earlier pi-acp 0.0.35 probe returned an empty `end_turn` where 0.0.36
 reported an authentication error. Always inspect the result. To check built-in
@@ -338,7 +350,8 @@ python3 tests/live.py --prompt --model gemini-4-neon --effort high result/bin/pa
 ```
 
 Antigravity 1.6.4 confirmed `gemini-4-neon` with `high` effort and advertised
-27 commands in the packaged smoke test. The same native ID and settings survived
+27 commands after the first prompt. An immediate read on a fresh session
+returned zero commands. The same native ID and settings survived
 release and reload, and the second turn recalled the random marker. The full
 repository review took 8 min 56 s. A five-minute wait expired while the turn
 continued. Tool events resumed after a long quiet interval. Wait on the original
@@ -364,7 +377,9 @@ reports the median across runs of each metric, in AB, BA, AB, BA order.
 The measurements include independent adapter pipes and model negotiation support.
 The benchmark uses a mock adapter and excludes provider latency. One independent
 x86-64 Linux run of the new static package measured 2,568,160 bytes, 2,680 KiB
-idle RSS, 146 ms per burst and 5.69 ms p95 for concurrent socket reads.
+idle RSS, 146 ms per burst and 5.69 ms p95 for concurrent socket reads. The
+subsequent filename-only packaging change brought the Linux executable to
+2,564,064 bytes and left the Apple Silicon executable at 500,720 bytes.
 
 ### Earlier size and latency comparison
 

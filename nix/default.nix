@@ -13,11 +13,11 @@ let
         system:
         f (
           if system == "x86_64-darwin" then
-            # 26.05 still supports Intel Macs. Its LLVM 18 runtime fails against
-            # the pinned Apple SDK, so build Odin with the default LLVM instead.
+            # Keep the Intel SDK and LLVM from 26.05, but use the same
+            # pinned Odin release on every architecture.
             intel.legacyPackages.${system}.extend (
               _: prev: {
-                odin = prev.odin.override { llvmPackages_18 = prev.llvmPackages; };
+                odin = prev.callPackage (nixpkgs + "/pkgs/by-name/od/odin/package.nix") { };
               }
             )
           else
