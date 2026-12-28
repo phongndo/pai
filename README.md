@@ -93,10 +93,34 @@ For a reusable name, add an entry to `~/.pai/harnesses.json` (or
 Use `pai new review` immediately. Each element is one literal argument.
 Use a PATH command or an absolute executable path. Pai does no shell expansion.
 Names use lowercase letters, digits, underscores and hyphens, cannot start with
-a hyphen and cannot replace built-ins. The file must be owned by you, at most
-64 KiB, and writable only by you. Pai ignores project-local registrations.
+a hyphen and cannot replace built-ins. Use a regular file owned by you, at most
+64 KiB and writable only by you. Symlinks, including Home Manager links, are rejected. Pai ignores project-local registrations.
 New sessions save their resolved command for recovery. Editing a shortcut
 doesn't change an existing session. Never put secrets in launch arguments.
+
+## Model and effort
+
+Use the harness's defaults or request exact native values. Antigravity 1.6.4
+exposes Gemini Neon (High) as two selectors.
+
+```sh
+worker=$(pai new agy --model gemini-4-neon --effort high)
+pai --json read "$worker" --config
+```
+
+To discover values, create a session without flags and read its configuration.
+`--config` shows the last reported settings and advertised values for the
+[ACP configuration selectors](https://agentclientprotocol.com/protocol/v1/session-config-options)
+`model` and `thought_level`. The JSON responses to `new`, `send --resume` and
+ordinary `read` include `model` and `effort`. Empty fields mean unknown. The values
+describe the adapter's latest report. A combined option list above 64 KiB is omitted.
+
+Pai sets the model first because the effort choices may change. It checks the
+ACP response after each change. If an explicit choice is unsupported, ambiguous
+or unconfirmed, setup fails before any prompt is sent. Requested values are
+rechecked on native reload. Later native settings updates refresh the reported
+values. Pai never changes the permission mode. Adapters without selectors can
+still run with their normal defaults or documented native flags after `--`.
 
 ## Sessions and turns
 
@@ -107,7 +131,7 @@ mailbox. A reference such as `ec2be681300d4a45:7` selects one turn in it.
 
 | Command | Result |
 | --- | --- |
-| `pai new [--parent ID] NAME [-- ARGS...]` | Wait for ACP initialization and session creation, then print the Pai ID. |
+| `pai new [--parent ID] NAME [--model ID] [--effort LEVEL] [-- ARGS...]` | Wait for ACP initialization and session creation, then print the Pai ID. |
 | `pai send ID [--key KEY] TEXT` | Persist one turn and print its reference. Use `-` to read stdin or `-- TEXT` for a flag-like argument. |
 | `pai wait REF... [--timeout SECONDS]` | Block on up to 64 turns. Return the first completion or blocker. A bare ID selects the latest turn at registration. |
 | `pai read REF [--limit N]` | Read one exact turn or the latest 1–20 turns for a session, newest first. Default 1. |
@@ -149,6 +173,11 @@ turn reference to narrow the view. `pai read ID --commands` returns the latest
 [advertised commands](https://agentclientprotocol.com/protocol/v1/slash-commands).
 They may arrive after creation. Send e.g. `pai send "$worker" '/compact'` only
 if listed. Pai checks again at dispatch and forwards unmodified prompt text.
+A leading path like `/tmp/src/main.odin` is ordinary text. After reload, a queued
+command at the FIFO head waits up to three seconds for the first advertisement.
+If none arrives, Pai takes the session offline and retains the queue. Inspect
+the queue before resuming or withdrawing a command. An explicit list that no
+longer contains the command fails that turn and lets the next one run.
 
 ### Permissions and recovery
 
@@ -166,6 +195,10 @@ restart or release, inspect `pai ls` and `pai read ID --events`. Use
 and release queued turns. Pai checks `loadSession` on both connections, ignores
 replayed messages and refuses to manufacture a replacement if loading fails.
 An adapter without load support must remain live for follow-ups.
+On release, Pai closes the adapter's input, allows one second to save and
+exit, then sends SIGTERM and waits another half second before SIGKILL. Reaping
+runs asynchronously. `--close` waits for the adapter to exit. SIGTERM to the
+daemon also releases workers and marks interrupted work uncertain.
 
 Pai commits the running state **before** writing a prompt. A crash in that window,
 lost transport or malformed reply can leave a turn `uncertain`. Inspect files and
@@ -185,6 +218,7 @@ pai wait "$next" && pai read "$next"
 
 `--from` requires an explicit completed turn and already submits the first prompt.
 Use the `ref` in the JSON creation response when other senders may race.
+If the destination cannot start, its handoff turn fails with the setup error.
 The packet includes source reference, workspace, up to 1 KiB of request and 4 KiB
 of answer, a truncation flag, and optional `--objective`, `--decisions`,
 `--artifacts` and `--open` text. The encoded packet must fit 12 KiB. Paths remain
@@ -227,11 +261,11 @@ No requests run before recovery commits.
 
 | State machine | Legal transitions and ownership |
 | --- | --- |
-| CLI connection | Reading → writing → closed, optionally passing through a startup wait or a turn wait. A timeout ends the wait only. A disconnected caller cannot withdraw accepted work. |
-| ACP connection | Initializing → opening (new or load) → idle → running → idle. Running may pass through cancelling. A lost connection retires the adapter. Setup has 60 s in total and cancellation has 5 s. Only running and cancelling carry a turn and its answer. |
+| CLI connection | Reading → writing → closed, optionally waiting for startup, release or a turn. A timeout ends the wait only. A disconnected caller cannot withdraw accepted work. |
+| ACP connection | Initializing → opening (new or load) → idle → running → idle. Running may pass through cancelling. Setup includes model negotiation. Reload can pause at a queued command until discovery. A lost connection retires the adapter. Setup has 60 s in total and cancellation has 5 s. Only running and cancelling carry a turn and its answer. |
 | Session | Starting → ready or failed. A ready session can go offline. Only an explicit resume of a loadable native ID can move it back to starting. Failed reloads leave the original ID offline. Active status comes from the turn and outstanding tickets. |
 | Submission | A prompt, a ticket choice or a resume. Only a prompt can carry a retry key. A matching receipt returns the original turn ID, even after a crash. |
-| Turn | Queued → running, withdrawn (cancelled) or failed on command revocation. Running → cancelling or terminal. Both running and cancelling can finish as done, failed, incomplete, cancelled or uncertain. A cancellation request can race a normal completion. Terminal states have no outgoing edges. |
+| Turn | Queued → running, withdrawn (cancelled) or failed on startup failure or command revocation. Running → cancelling or terminal. Both running and cancelling can finish as done, failed, incomplete, cancelled or uncertain. A cancellation request can race a normal completion. Terminal states have no outgoing edges. |
 | Permission | A live request gets one ticket. Only an offered one-time option can resolve it. Cancellation answers pending requests, and completion, transport loss or restart expires tickets. Duplicate live RPC IDs disconnect that adapter. |
 | Handoff | A specific completed turn → a bounded packet → a new mailbox's first queued turn. A native reload keeps the original mailbox. Replay chunks cannot enter a live answer during loading. |
 
@@ -239,16 +273,20 @@ No requests run before recovery commits.
 per mailbox. The [dispatcher](src/acp.odin) claims the next eligible FIFO entry
 in the same transaction that submitted work or freed the worker. It commits
 **before** writing the prompt. On restart it marks interrupted work uncertain
-and keeps queued entries intact. A worker that stalls holds its own mailbox.
+and keeps queued entries intact for established sessions. A worker that stalls
+holds its own mailbox.
 Closed mailboxes have no adapter process or poll slot.
 
-The loop uses nonblocking sockets, bounded accept batches, reusable poll storage
-and cached statements with their bindings cleared after each query. Each poll
+The loop uses nonblocking sockets, independent pipes for adapter input and output,
+bounded accept batches, reusable poll storage and cached statements with their
+bindings cleared after each query. Each poll
 batch uses temporary memory. Long-lived data owns its buffers. An event can
 wake [waiters](src/mailbox.odin) for its session without querying unrelated
 mailboxes. Polling still scans connected descriptors. There is no global cap
 on workers or queued turns. Memory, available file descriptors and storage
-still limit concurrency. SQLite commits share one writer.
+still limit concurrency. SQLite commits share one writer. Adjacent tool
+notifications from the same 16 KiB read share a transaction. A turn response or
+permission request ends the batch before the corresponding state transition.
 
 ## Development and validation
 
@@ -290,20 +328,50 @@ An earlier pi-acp 0.0.35 probe returned an empty `end_turn` where 0.0.36
 reported an authentication error. Always inspect the result. To check built-in
 names on your own machine, use the opt-in script. It runs in temporary workspaces
 and state directories with normal native settings. It closes each adapter and
-tests reload when advertised. Native history may remain. The second command
-sends up to two potentially billable prompts per harness and verifies the answer.
+tests reload when advertised. Native history may remain. The examples using `--prompt`
+send up to two potentially billable prompts per harness and verify the answer.
 
 ```sh
 python3 tests/live.py result/bin/pai claude agy fx pi
 python3 tests/live.py --prompt result/bin/pai claude agy fx pi
+python3 tests/live.py --prompt --model gemini-4-neon --effort high result/bin/pai agy
 ```
 
-### Before and after
+Antigravity 1.6.4 confirmed `gemini-4-neon` with `high` effort and advertised
+27 commands in the packaged smoke test. The same native ID and settings survived
+release and reload, and the second turn recalled the random marker. The full
+repository review took 8 min 56 s. A five-minute wait expired while the turn
+continued. Tool events resumed after a long quiet interval. Wait on the original
+turn until it completes or reports a blocker, then inspect its result.
+
+### Tool-heavy workloads
+
+On Apple M4 Max, four paired runs of `python3 tests/bench.py PATH_TO_PAI --scale` compared the
+package from `bf0a65d3` with the hardened runtime in `9454da41`. Each run sent five bursts
+of 4,001 tool notifications while another session served reads. The table
+reports the median across runs of each metric, in AB, BA, AB, BA order.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Burst completion, median | 164.71 ms | 13.13 ms |
+| Other session socket read, p95 during burst | 5.450 ms | 0.513 ms |
+| CLI startup, median | 2.175 ms | 2.068 ms |
+| Socket send, wait and read, median | 0.282 ms | 0.279 ms |
+| Same turn with 512 unrelated waits | 0.586 ms | 0.601 ms |
+| Executable | 484,208 bytes | 500,720 bytes |
+| Idle daemon RSS | 3,304 KiB | 3,392 KiB |
+
+The measurements include independent adapter pipes and model negotiation support.
+The benchmark uses a mock adapter and excludes provider latency. One independent
+x86-64 Linux run of the new static package measured 2,568,160 bytes, 2,680 KiB
+idle RSS, 146 ms per burst and 5.69 ms p95 for concurrent socket reads.
+
+### Earlier size and latency comparison
 
 Measured on 2026-12-28 using the packaged binary from `a258f220` and optimized
 build `ab4375a6` on an Apple M4 Max and an x86-64 Linux host. The table shows the median
 of four per-build medians in alternating pairs (AB, BA, AB, BA). Both binaries
-used the current `python3 tests/bench.py PATH_TO_PAI --scale`, a fresh private
+used the then-current `python3 tests/bench.py PATH_TO_PAI --scale`, a fresh private
 database per run, the same deterministic ACP worker and full SQLite sync.
 The Linux machine had slower durable writes. Compare columns within one host.
 

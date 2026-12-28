@@ -25,7 +25,7 @@ def classify(data):
     return data.get("status", "failed")
 
 
-def check(exe, launch, prompt):
+def check(exe, launch, prompt, model, effort):
     report = {"harness": launch[0]}
     with tempfile.TemporaryDirectory(prefix="pai-live-") as tmp:
         root = Path(tmp)
@@ -60,12 +60,24 @@ def check(exe, launch, prompt):
             return "unexpected answer" if reason == "done" else reason
 
         try:
-            code, created = call("new", *launch)
+            flags = []
+            if model:
+                flags.extend(["--model", model])
+            if effort:
+                flags.extend(["--effort", effort])
+            code, created = call("new", *launch, *flags)
             if code:
                 report["new"] = classify(created)
                 return report
             sid = created["id"]
             report["new"] = "ok"
+            for key, requested in [("model", model), ("effort", effort)]:
+                if requested:
+                    report[key] = created.get(key)
+                    if report[key] != requested:
+                        report["error"] = "unconfirmed " + key
+                        call("stop", sid, "--close")
+                        return report
             if prompt:
                 report["prompt"] = ask(f"Protocol check. No tools or changes. Reply with exactly {marker}")
             code, commands = call("read", sid, "--commands")
@@ -80,6 +92,10 @@ def check(exe, launch, prompt):
                     report["load"] = classify(loaded)
                 elif loaded["native"] != created["native"]:
                     report["load"] = "ID changed"
+                elif ((model and loaded.get("model") != model) or
+                      (effort and loaded.get("effort") != effort)):
+                    report["load"] = "settings changed"
+                    call("stop", sid, "--close")
                 else:
                     report["load"] = "ok"
                     if report.get("prompt") == "ok":
@@ -102,12 +118,14 @@ def check(exe, launch, prompt):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prompt", action="store_true", help="send up to two real, potentially billable prompts")
+    parser.add_argument("--model")
+    parser.add_argument("--effort")
     parser.add_argument("pai", type=Path)
     parser.add_argument("names", nargs="+")
     args = parser.parse_args()
     failed = False
     for name in args.names:
-        result = check(str(args.pai.resolve()), [name], args.prompt)
+        result = check(str(args.pai.resolve()), [name], args.prompt, args.model, args.effort)
         print(json.dumps(result), flush=True)
         failed |= (result.get("new") != "ok" or "error" in result or "close" in result or
                    result.get("load") not in ("ok", "unsupported") or

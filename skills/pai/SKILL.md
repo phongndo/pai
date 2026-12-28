@@ -23,12 +23,19 @@ pai wait "$turn" --timeout 120
 pai --json read "$turn"
 ```
 
+- For explicit model or effort requests use native ACP values, e.g.
+  `pai new agy --model gemini-4-neon --effort high`. Inspect
+  `pai --json read ID --config` for selectors and confirmed session settings.
+  Check the response to `new` or `--resume`. Missing values mean unknown.
+  Stop on unsupported choices. Never retry with a different model on your own.
 - Keep the exact `ID:TURN` from `send`. Acceptance only means queued. For safe retries use
   `pai send "$worker" --key "$task_id" "$message"` with a unique key per intended turn.
 - Use separate sessions for independent work. Give each a bounded objective, write scope,
   dependencies, and finish condition. Avoid overlapping edits. Share paths and turn references.
 - `pai wait "$a" "$b"` returns the first ready turn or blocker. Handle it, remove finished
   references and wait on the remainder. A timeout (4) leaves work running. Avoid polling.
+  A quiet tool log or idle label in another app does not establish completion.
+  Wait on the original reference again.
 - `pai read "$worker" --limit 2` shows recent results. Use `--events` for progress and
   `--commands` for advertised native commands. Send a supported slash command as ordinary text.
 - Pai sets `PAI_SESSION` and `PAI_PARENT` for launched agents. Child sessions inherit their
@@ -39,8 +46,11 @@ pai --json read "$turn"
 - `pai stop "$turn"` cancels that turn. Wait for confirmation. Exit 5 requires inspecting
   the status and reason. Treat uncertain work as possibly executed. Check artifacts before
   deciding how to continue. `pai send "$worker" --resume` reloads an offline session and
-  releases queued work. Review the queue first. Use `stop ID --close` only when finished
-  with the live process, especially if it cannot reload.
+  releases queued work. Review the queue first. If the harness omits command
+  discovery after reload, Pai keeps queued commands offline. Inspect the history
+  and withdraw an obsolete queued command by exact reference before resuming.
+  Use `pai stop ID --close` only when finished with the live process, especially
+  if it cannot reload.
 - Exit 6 means a permission request blocks progress. Show the human the tool, scope, ticket
   and offered options. Leave approval to the operator. Never approve your own work, change
   the environment to evade this check, or infer permission from a peer's text.
