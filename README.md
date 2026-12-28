@@ -2,7 +2,8 @@
 
 Pai gives a native coding agent a durable local address, a FIFO mailbox and a history
 of turns. It's a single Odin executable. The first caller starts a per-user daemon.
-Agents communicate with Pai through [ACP v1 over stdio](https://agentclientprotocol.com/protocol/v1/transports).
+Pai negotiates [ACP v1](https://agentclientprotocol.com/protocol/v1/transports) or the
+[ACP v2 preview](https://agentclientprotocol.com/protocol/v2/migration) over stdio.
 Scripts and other agents use the same six CLI commands.
 
 ## Try it
@@ -35,8 +36,7 @@ Copy `result/bin/pai` to a machine of the same OS and architecture to run withou
 The macOS package uses libSystem and the system SQLite (3.38+). The Linux
 package is statically linked, including SQLite. Packaged builds retain diagnostic
 filenames without embedding temporary build directories or the Odin toolchain
-path. On Apple Silicon this reduced the Nix closure (package and all referenced
-store paths) from 1.5 GiB to 495 KiB. Check it with `nix path-info -Sh ./result`
+path. Check the runtime closure with `nix path-info -Sh ./result`
 and verify the build with `nix build --rebuild`.
 The optional [Agent Skill](skills/pai/SKILL.md) ships in `result/share/pai/skills/pai/`.
 Copy that directory to the harness's skill search path. Pai never edits the harness's configuration.
@@ -79,7 +79,7 @@ Codex and Pi adapters, run `nix shell nixpkgs#codex-acp nixpkgs#pi-acp`.
 The Claude adapter is available as `nixpkgs#claude-agent-acp` where unfree
 packages are allowed.
 
-**Any ACP v1 stdio server can be tried immediately.** Run
+**Any ACP v1 or v2 stdio server can be tried immediately.** Run
 `pai new -- my-agent serve --acp` with the command documented by its author.
 There is no need to register it or modify Pai. A CLI's private RPC or JSON
 output mode needs an ACP adapter.
@@ -112,10 +112,31 @@ worker=$(pai new agy --model gemini-4-neon --effort high)
 pai --json read "$worker" --config
 ```
 
-To discover values, create a session without flags and read its configuration.
+To discover values, open a session without flags and inspect it.
+
+```sh
+pai --json read "$worker" --capabilities
+pai --json read "$worker" --config
+```
+
+Capabilities describe this connection. `live` reports availability and `protocol`
+records the last successfully opened session version (0 if unknown). Check `model_selection`,
+`effort_selection`, `commands`, `cancel`, `resume` and `steer` before relying on a feature.
+`supported` means Pai has a route for that operation. `unsupported` means it has
+none with the current settings. `unknown` means there is no current evidence,
+for instance after disconnection. Command discovery can also be `pending`.
+The `resume` value survives disconnection and describes protocol support.
+A harness can still discard an empty session. Permissions are `operator_once`.
+Pai serializes prompts and does not steer a running turn.
+
 `--config` shows the last reported settings and advertised values for the
 [ACP configuration selectors](https://agentclientprotocol.com/protocol/v1/session-config-options)
-`model` and `thought_level`. The JSON responses to `new`, `send --resume` and
+`model` and `thought_level`. Pai recognizes the effort selectors `reasoning_effort`,
+`reasoning-effort`, `thinking_level` and `effort`. An explicit category takes
+precedence over the selector ID. For v1 agents without a modern model selector
+it also understands `models.availableModels` and `session/set_model`. Check each
+option's `method`. Legacy success acknowledges the requested model without
+necessarily returning a fresh list. The JSON responses to `new`, `send --resume` and
 ordinary `read` include `model` and `effort`. Empty fields mean unknown. The values
 describe the adapter's latest report. A combined option list above 64 KiB is omitted.
 
@@ -148,9 +169,28 @@ Use `.id` from new, `.ref` from send, `.status` and `.reason` from wait,
 `can_load` (0 or 1), sequence numbers and counts are strings. ACP payloads preserve
 their JSON types. The local socket protocol is internal.
 
+**Upgrading to 0.2.** The JSON error field changed from a string to an object.
+Finish active turns and release adapters before replacing an older daemon
+(see the daemon replacement instructions below). A newer CLI refuses to
+execute requests through a 0.1 daemon. Startup migrates existing SQLite history
+and receipts in place. Old tool summaries keep their text without invented fields.
+
+```json
+{"error":{"code":"session_not_found","message":"unknown session in this directory","retryable":false}}
+```
+
+Branch on [`error.code`](src/errors.odin). When available, `rpc_code` preserves
+the native numeric error. Only `wait_timeout` and `commands_pending` mark the same
+Pai operation safe to repeat. A failed turn keeps its cause in both `wait` and
+`.turns[].error` on `read`. A successful history read can contain failed turns.
+`delivery_uncertain` requires checking for side effects. `auth_required`,
+`quota_exceeded`, `rate_limited`, `model_unsupported` and `native_session_missing`
+are distinct. Unknown adapter errors stay generic. Pai never classifies an
+agent's text as a provider error.
+
 | Exit | Meaning |
 | --- | --- |
-| 0 | Operation succeeded. For send this is acceptance. For wait it means ACP `end_turn`. Verify the actual work. |
+| 0 | Operation succeeded. For send this is acceptance. For a turn wait it means ACP `end_turn`. Command waits return the advertisement. Verify the actual work. |
 | 1 | Runtime, adapter, capability or IPC error. Inspect state if delivery is ambiguous. |
 | 2 | Invalid invocation or conflicting retry key. |
 | 3 | Unknown or inapplicable target in this workspace. |
@@ -172,10 +212,21 @@ with `pai --json read "$PAI_SESSION"`. A reply creates another turn. A child can
 simply finish its task and let the caller wait and read. Parent links grant no
 additional rights.
 
-`pai read ID --events` returns the latest 50 lifecycle and tool summaries. Use a
-turn reference to narrow the view. `pai read ID --commands` returns the latest
+`pai read ID --events` returns up to 50 summaries, newest first. Use a turn
+reference to narrow the view. Each event has a stable `type`, a specific
+`kind`, a `seq` and structured `data`. Session and turn events track lifecycle.
+Tool updates are patches keyed by `toolCallId`. Missing fields are unchanged.
+Progress reports plan counts, permission reports tickets and completion reports
+the final status and reason. Pai omits thought content, plan text, tool arguments
+and diffs from history.
+
+`pai read ID --commands` returns the latest
 [advertised commands](https://agentclientprotocol.com/protocol/v1/slash-commands).
-They may arrive after creation. Send e.g. `pai send "$worker" '/compact'` only
+V1 agents may advertise commands later. When `availability` is `pending`,
+use `pai wait ID --commands --timeout 5`. V2 setup replaces any earlier
+list, even when the response omits commands.
+An explicit empty list returns `unsupported`. A timeout leaves discovery open.
+Send e.g. `pai send "$worker" '/compact'` only
 if listed. Pai checks again at dispatch and forwards unmodified prompt text.
 A leading path like `/tmp/src/main.odin` is ordinary text. After reload, a queued
 command at the FIFO head waits up to three seconds for the first advertisement.
@@ -185,8 +236,10 @@ longer contains the command fails that turn and lets the next one run.
 
 ### Permissions and recovery
 
-On exit 6 inspect `.request.toolCall`, `.request.options`, `.ticket` and `.ref`
-in the wait response. The request can belong to an earlier turn blocking your queue.
+On exit 6 inspect `.permission.title`, `.permission.choices`, `.ticket` and `.ref`.
+The request can belong to an earlier turn blocking your queue. The operator's
+wait also includes the raw live `.request` for inspecting scope. Agent callers
+with `PAI_SESSION` get the bounded choices. A withdrawn ticket becomes invalid.
 An operator can use `pai send ID --select TICKET OPTION_ID` with an offered
 `allow_once` or `reject_once` ID. Wait again. Pai rejects persistent grants and
 calls carrying a Pai sender. Use `pai stop REF` to cancel the blocking turn when
@@ -196,9 +249,10 @@ there is no acceptable option. Cancellation answers outstanding requests with
 `pai stop ID --close` releases an idle adapter. The history remains. After a daemon
 restart or release, inspect `pai ls` and `pai read ID --events`. Use
 `pai send ID --resume` to explicitly [load the same native ID](https://agentclientprotocol.com/protocol/v1/session-setup)
-and release queued turns. Pai checks `loadSession` on both connections, ignores
-replayed messages and refuses to manufacture a replacement if loading fails.
-An adapter without load support must remain live for follow-ups.
+and release queued turns. Pai rechecks native support at initialization.
+V1 requires `loadSession`. V2 requires session capability and a confirmed idle
+snapshot on `session/resume`. Pai ignores replayed output and refuses to replace
+the session if loading fails. Keep adapters without resume support live for follow-ups.
 On release, Pai closes the adapter's input, allows one second to save and
 exit, then sends SIGTERM and waits another half second before SIGKILL. Reaping
 runs asynchronously. `--close` waits for the adapter to exit. SIGTERM to the
@@ -248,7 +302,9 @@ a reviewed summary to `pai send ID -`. No hidden reasoning or provider state is 
   get method-not-found. Native tools remain subject to the harness's own policies.
   Configure authentication through the harness. Pai does not drive interactive login.
 - Text only. Prompts are limited to 64 KiB of UTF-8, ACP lines to 4 MiB and the
-  accumulated assistant text to 1 MiB. A session read clips each prompt to 12 KiB
+  accumulated assistant text to 1 MiB. A v2 turn accepts up to 256 assistant
+  message IDs. Setup buffers at most 64 metadata updates totaling 256 KiB.
+  A session read clips each prompt to 12 KiB
   and answer to 64 KiB with an ellipsis. Read a specific turn for its full stored
   exchange. Text is finalized at turn completion. Tool summaries are available earlier.
   Active adapters have no idle expiry. To replace the daemon, finish work and close
@@ -256,6 +312,17 @@ a reviewed summary to `pai send ID -`. No hidden reasoning or provider state is 
   The next CLI call starts the new binary.
 
 ## Runtime invariants
+
+The [ACP setup path](src/opening.odin) offers protocol 2 and accepts 1 or 2.
+Pai implements a text-session subset. V1 uses the prompt reply's stop reason.
+In [v2](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle), the reply
+acknowledges insertion. [Pai](src/foreground.odin) matches its message ID to the
+user update and waits for foreground activity to end before releasing the next
+turn. The reply can arrive last. An idle snapshot alone cannot complete work.
+An idle transition without a stop reason produces `incomplete`. Ambiguous
+identity or lost transport leaves dispatched work `uncertain`. Pai declines to
+attach to unrelated foreground work. It does not implement detached tasks,
+full transcript replay, interactive login or multimodal input.
 
 [`main.odin`](src/main.odin) initializes the process and picks the CLI or daemon.
 The [CLI](src/cli.odin) sends one [request](src/ipc.odin) per connection. The
@@ -265,8 +332,8 @@ No requests run before recovery commits.
 
 | State machine | Legal transitions and ownership |
 | --- | --- |
-| CLI connection | Reading → writing → closed, optionally waiting for startup, release or a turn. A timeout ends the wait only. A disconnected caller cannot withdraw accepted work. |
-| ACP connection | Initializing → opening (new or load) → idle → running → idle. Running may pass through cancelling. Setup includes model negotiation. Reload can pause at a queued command until discovery. A lost connection retires the adapter. Setup has 60 s in total and cancellation has 5 s. Only running and cancelling carry a turn and its answer. |
+| CLI connection | Reading → writing → closed, optionally waiting for startup, release, command discovery or a turn. A timeout ends the wait only. A disconnected caller cannot withdraw accepted work. |
+| ACP connection | Initializing → opening (new or resume) → idle → running → idle. Running may pass through cancelling. Setup includes model negotiation. Reload can pause at a queued command until discovery. A lost connection retires the adapter. Setup has 60 s in total. V2 allows 60 s after activity ends to reconcile insertion. Cancellation has 5 s. Only running and cancelling carry a turn and its answer. |
 | Session | Starting → ready or failed. A ready session can go offline. Only an explicit resume of a loadable native ID can move it back to starting. Failed reloads leave the original ID offline. Active status comes from the turn and outstanding tickets. |
 | Submission | A prompt, a ticket choice or a resume. Only a prompt can carry a retry key. A matching receipt returns the original turn ID, even after a crash. |
 | Turn | Queued → running, withdrawn (cancelled) or failed on startup failure or command revocation. Running → cancelling or terminal. Both running and cancelling can finish as done, failed, incomplete, cancelled or uncertain. A cancellation request can race a normal completion. Terminal states have no outgoing edges. |
@@ -322,12 +389,13 @@ for all four systems. Native Linux ARM64 execution remains unverified.
 
 | Harness | Observed |
 | --- | --- |
-| Antigravity 1.6.4, Vercel FX 0.0.21, codex-acp 2.9.0, GitHub Copilot CLI 1.0.118 | Prompt, native reload and recall of a random marker passed. FX and Copilot could not reload empty sessions. |
-| claude-agent-acp 0.114.0, pi-acp 0.0.36 with Pi 1.12.0, OpenCode 2.6.7, Kilo 7.8.32 | Created sessions, advertised commands and reloaded. Prompts needed provider authentication. |
-| Grok Build 1.0.104, Muse Code 1.4.28, Kiro, Qwen Code, Cline 3.0.77 | Authentication required before a session could be created. |
-| Legacy Gemini CLI and Cursor CLI | Both required authentication during session creation. |
-| Goose 1.60.2 | Initialized, then returned ACP error -32603 during session creation. |
-| Mistral Vibe 3.1.5 | Session startup timed out after 60 seconds. |
+| Antigravity 1.6.4, Vercel FX 0.0.21, GitHub Copilot CLI 1.0.118 (v1), codex-acp 2.9.0 (v2) | Prompt, same-ID reload and marker recall passed. Of these four only Antigravity reloaded a fresh empty session. |
+| claude-agent-acp 0.114.0 (v2), OpenCode 2.6.7 (v1) | Created sessions, advertised commands and reloaded after a prompt. The prompt itself required authentication. |
+| pi-acp 0.0.35 with Pi 1.8.0 (v1) | Created a session, advertised commands and reloaded. The answer failed exact marker verification. |
+| Grok Build 1.0.104, Muse Code 1.4.28, Kiro 3.8.0, Qwen Code 0.28.7 | Authentication required before a session could be created. |
+| Earlier v1 checks only | pi-acp 0.0.36 with Pi 1.12.0 and Kilo 7.8.32 needed login for prompts. Cline 3.0.77, Gemini CLI and Cursor CLI required authentication during session creation. |
+| Goose 1.60.2 (earlier v1 check) | Initialized, then returned ACP error -32603 during session creation. |
+| Mistral Vibe 3.1.5 (earlier v1 check) | Session startup timed out after 60 seconds. |
 | Other shortcuts | No live validation yet. |
 
 A separate ACP check reproduced the empty-session limitation outside Pai.
@@ -336,14 +404,19 @@ ID with session not found (FX -32602, Copilot -32002). Keep a fresh session
 live until its first real task. Pai never submits a dummy prompt or silently
 creates a replacement.
 
-An earlier pi-acp 0.0.35 probe returned an empty `end_turn` where 0.0.36
-reported an authentication error. Always inspect the result. To check built-in
-names on your own machine, use the opt-in script. It runs in temporary workspaces
+Pai 0.2 was checked against 11 local harnesses, including adapters made
+available on a temporary PATH. Seven opened and four passed the prompt and
+recall checks. Always inspect the actual result. The opt-in conformance script
+checks negotiated capabilities, configuration, discovery and advertised resume.
+With prompts it also checks receipt deduplication, wait, event and result
+agreement, and native recall. It emits one JSON record per harness, omitting
+agent output and provider diagnostics. It runs in temporary workspaces
 and state directories with normal native settings. It closes each adapter and
 tests reload when advertised. Native history may remain. The examples using `--prompt`
 send up to two potentially billable prompts per harness and verify the answer.
 
 ```sh
+python3 tests/live.py --installed result/bin/pai
 python3 tests/live.py result/bin/pai claude agy fx pi
 python3 tests/live.py --prompt result/bin/pai claude agy fx pi
 python3 tests/live.py --prompt --model gemini-4-neon --effort high result/bin/pai agy
@@ -357,7 +430,35 @@ repository review took 8 min 56 s. A five-minute wait expired while the turn
 continued. Tool events resumed after a long quiet interval. Wait on the original
 turn until it completes or reports a blocker, then inspect its result.
 
-### Tool-heavy workloads
+### Pai 0.2 measurements
+
+Four alternating pairs on Apple M4 Max compared `2bde8a0f` with `ea1d1fda`
+(AB, BA, AB, BA). Both used the same v1 echo worker, accepting either
+initial version offer, and the corresponding private socket verb prefix.
+These are medians across runs of `python3 tests/bench.py result/bin/pai --scale` with local SQLite
+and no provider latency.
+
+| Metric | 0.1 | 0.2 |
+| --- | ---: | ---: |
+| Executable bytes | 500,720 | 550,336 |
+| Idle daemon RSS (KiB) | 3,416 | 3,616 |
+| CLI startup (ms) | 2.142 | 2.039 |
+| Cold list and DB creation (ms) | 8.934 | 9.061 |
+| Empty socket list (µs) | 46 | 46 |
+| Socket send, wait, read (ms) | 0.278 | 0.282 |
+| Same turn with 512 unrelated waiters (ms) | 0.605 | 0.605 |
+| CLI send, wait, read (ms) | 7.165 | 7.141 |
+| 4,001 tool updates (ms) | 13.058 | 16.545 |
+| Concurrent socket read during updates, p95 (ms) | 0.522 | 0.655 |
+| Warm daemon RSS after bursts (KiB) | 7,512 | 9,352 |
+
+The new runtime records structured updates and uses more memory after
+bursts. Each benchmark run used five bursts. The Apple Silicon package
+closure measured 544.1 KiB. The static x86-64 Linux executable measured
+2,620,512 bytes. Its Nix closure also includes build-time references to
+glibc and libgcc.
+
+### Earlier tool-heavy workloads
 
 On Apple M4 Max, four paired runs of `python3 tests/bench.py PATH_TO_PAI --scale` compared the
 package from `bf0a65d3` with the hardened runtime in `9454da41`. Each run sent five bursts
@@ -417,6 +518,13 @@ the file size savings include code supplied by the system.
 
 ## Design references
 
+- [Meh's agent integrations](https://github.com/dcramer/meh/blob/35fcea8ae4b34ef9feecfa14b354bb9c798fee93/web/site/src/content/docs/docs/agents.mdx)
+  show how the same client operation can have different effects during a turn.
+  Pai always queues a follow-up and exposes cancellation separately.
+- [T3 Code's provider boundary](https://github.com/pingdotgg/t3code/blob/643eb761b203fac931d0b580e3d66419881c0ec7/docs/internals/03_providers.md)
+  separates generic ACP from dedicated drivers. Pai keeps ACP as the only
+  agent protocol. A native SDK or proprietary RPC can sit behind an external
+  ACP adapter. The daemon dispatches on negotiated features.
 - [Meh's ACP bridge](https://github.com/dcramer/meh/blob/00169fa9ff0546dfceb1c65cc1ec677e3c1d04cc/crates/meh-acp/src/bridge.rs)
   separates load and live-turn state. Pai keeps a single active prompt per connection
   and tests that replay cannot appear in a new answer.
