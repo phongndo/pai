@@ -393,21 +393,8 @@ serve :: proc() {
 	peers = make([dynamic]Peer, 0, 16, heap)
 	fds := make([dynamic]p.pollfd, 0, 17, heap)
 	for {
-		// Process the complete batch before a wake. In particular an ACP
-		// disconnect must settle the active turn before its waiter replies.
-		if len(dirty) != 0 {
-			for peer in peers {
-				if c, ok := peer.(^Client); ok {wake(c)}
-			}
-			dirty = nil
-		}
-		for i := len(peers) - 1; i >= 0; i -= 1 {
-			if deadline(peers[i]) < 0 {
-				drop(peers[i])
-				unordered_remove(&peers, i)
-			}
-		}
-		free_all(context.temp_allocator)
+		// Compact live peers and rebuild poll slots together. A reply may
+		// release a waiter but cannot add a peer during this pass.
 		resize(&fds, len(peers) + 1)
 		fds[0] = {
 			fd     = listener,
@@ -415,18 +402,33 @@ serve :: proc() {
 		}
 		delay := -1
 		now := ms()
-		for peer, i in peers {
+		live := 0
+		for live < len(peers) {
+			peer := peers[live]
+			if len(dirty) > 0 {
+				if c, ok := peer.(^Client); ok {wake(c)}
+			}
+			at := deadline(peer)
+			if at < 0 {
+				unordered_remove(&peers, live)
+				drop(peer)
+				continue
+			}
+			live += 1
 			io := stream(peer)
-			fds[i + 1] = {
+			fds[live] = {
 				fd     = io.fd,
 				events = {.IN},
 			}
-			if len(io.output) > 0 {fds[i + 1].events += {.OUT}}
-			if at := deadline(peer); at > 0 {
+			if len(io.output) > 0 {fds[live].events += {.OUT}}
+			if at > 0 {
 				left := max(0, at - now)
 				if delay < 0 || left < delay {delay = left}
 			}
 		}
+		resize(&fds, live + 1)
+		dirty = nil
+		free_all(context.temp_allocator)
 		if p.poll(raw_data(fds[:]), p.nfds_t(len(fds)), c.int(delay)) < 0 {
 			if transient() {continue}
 			return
@@ -434,8 +436,7 @@ serve :: proc() {
 		now = ms()
 		for f, i in fds[1:] {
 			peer := peers[i]
-			if deadline(peer) < 0 {continue}
-			if f.revents != {} {io_ready(peer, f.revents)}
+			if f.revents != {} && deadline(peer) >= 0 {io_ready(peer, f.revents)}
 			if at := deadline(peer); at > 0 && now >= at {
 				if c, ok := peer.(^Client); ok {
 					if _, waiting := c.state.(Waiting); waiting {
@@ -447,11 +448,16 @@ serve :: proc() {
 			}
 		}
 		if .IN in fds[0].revents {
-			if fd := p.accept(listener, nil, nil); fd >= 0 {
+			// Bound each accept batch so a stream of new clients cannot
+			// starve existing sessions. The socket is nonblocking.
+			for _ in 0 ..< 16 {
+				fd := p.accept(listener, nil, nil)
+				if fd < 0 {break}
 				c := new(Client, heap)
 				attach(&c.io, fd)
 				c.state = Reading{ms() + 10000}
 				append(&peers, c)
+				io_ready(c, {.IN})
 			}
 		}
 	}

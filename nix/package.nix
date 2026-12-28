@@ -27,12 +27,12 @@ stdenv.mkDerivation {
         cp ${lib.getLib sqlite}/lib/libsqlite3.dylib libsqlite3.dylib
         chmod u+w libsqlite3.dylib
         install_name_tool -id /usr/lib/libsqlite3.dylib libsqlite3.dylib
-        odin build . -out:pai -o:size -extra-linker-flags:"-L$PWD"
+        odin build . -out:pai -o:size -extra-linker-flags:"-L$PWD -Wl,-x"
       ''
     else
       ''
         odin build . -out:pai -o:size -define:STATIC_SQLITE=true \
-          -extra-linker-flags:"${lib.getLib smallSQLite}/lib/libsqlite3.a -static -Wl,--gc-sections -L${glibc.static}/lib -lm"
+          -extra-linker-flags:"${lib.getLib smallSQLite}/lib/libsqlite3.a -static -Wl,-s,--gc-sections -L${glibc.static}/lib -lm"
       '';
   installPhase = ''
     install -Dm755 pai $out/bin/pai

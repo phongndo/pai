@@ -1,4 +1,4 @@
-"""Small local benchmark against the packaged CLI and the deterministic ACP peer."""
+"""Benchmark a local executable. Add --scale for 128 and 512 waits and more workers."""
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ from time import perf_counter_ns
 
 exe = str(Path(sys.argv[1]).resolve())
 peer = str(Path(__file__).with_name("agent.py").resolve())
+scale = "--scale" in sys.argv[2:]
 
 
 def measure(label, fn, n=100):
@@ -57,6 +58,25 @@ def rss():
     return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True))
 
 
+def stalled():
+    other = cli("new", "--", sys.executable, peer)["id"]
+    hold = raw("send", other, "hold")["ref"]
+    waits = []
+    for count in ([32, 128, 512] if scale else [32]):
+        while len(waits) < count:
+            waits.append(submit(cmd="wait", args=[hold]))
+            if len(waits) % 32 == 0:
+                # Barrier behind the preceding connections in the accept queue.
+                assert raw("read", hold)["turns"][0]["status"] == "running"
+        measure(f"Socket turn, {count} other waits", lambda: turn(raw))
+    raw("stop", hold)
+    for sock in waits:
+        with sock:
+            reply = sock.makefile("rb").readline()
+            assert reply[:1] == b"5" and json.loads(reply[1:])["status"] == "cancelled"
+    cli("stop", other, "--close")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     env = dict(os.environ, PAI_HOME=os.getcwd(), PAI_SESSION="")
@@ -72,21 +92,19 @@ with tempfile.TemporaryDirectory() as tmp:
         agent = cli("new", "--", sys.executable, peer)["id"]
         measure("Socket send + wait + read", lambda: turn(raw))
         measure("CLI send + wait + read", lambda: turn(cli), 40)
-        # Pin 32 outstanding waits to a different mailbox. Check each outcome
-        # so dropping blocked clients cannot look like a performance gain.
-        other = cli("new", "--", sys.executable, peer)["id"]
-        hold = raw("send", other, "hold")["ref"]
-        waits = [submit(cmd="wait", args=[hold]) for _ in range(32)]
-        assert raw("read", hold)["turns"][0]["status"] == "running"
-        measure("Socket turn, 32 other waits", lambda: turn(raw))
-        raw("stop", hold)
-        for sock in waits:
-            with sock:
-                reply = sock.makefile("rb").readline()
-                assert reply[:1] == b"5" and json.loads(reply[1:])["status"] == "cancelled"
-        cli("stop", other, "--close")
+        stalled()
         measure("Read oldest turn by ID", lambda: raw("read", agent + ":1"))
         print("Warm daemon RSS", rss(), "KiB")
+        if scale:
+            workers = [cli("new", "--", sys.executable, peer)["id"] for _ in range(16)]
+            held = [raw("send", worker, "hold")["ref"] for worker in workers]
+            measure("Turn, 16 stalled workers", lambda: turn(raw))
+            for worker, ref in zip(workers, held):
+                raw("stop", ref)
+                with submit(cmd="wait", args=[ref]) as sock:
+                    assert sock.makefile("rb").readline().startswith(b"5")
+                cli("stop", worker, "--close")
+            measure("Turn, same 16 offline", lambda: turn(raw))
         cli("stop", agent, "--close")
     finally:
         os.kill(pid, signal.SIGTERM)
