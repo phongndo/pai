@@ -12,22 +12,40 @@ packet :: proc(r: Request, ref: string) -> Obj {
 	t := get_turn(id, turn)
 	if t == nil || t["status"] != "done" {return nil}
 	p := Obj {
-		"source"    = t["ref"],
-		"workspace" = r.cwd,
-		"objective" = r.objective,
-		"decisions" = r.decisions,
-		"artifacts" = r.artifacts,
-		"open"      = r.open,
-		"request"   = clip(t["prompt"], 1024),
-		"result"    = clip(t["result"], 4096),
-		"truncated" = len(t["prompt"]) > 1024 || len(t["result"]) > 4096,
+		"schema_version" = i64(1),
+		"source"         = t["ref"],
+		"workspace"      = r.cwd,
+		"objective"      = r.objective,
+		"decisions"      = r.decisions,
+		"artifacts"      = r.artifacts,
+		"open"           = r.open,
+		"request"        = clip(t["prompt"], 1024),
+		"result"         = clip(t["result"], 4096),
+		"truncated"      = len(t["prompt"]) > 1024 || len(t["result"]) > 4096,
 	}
 	if len(encode(p)) > 12288 {return nil}
 	return p
 }
 
 read_session :: proc(c: ^Client, r: Request, s: Row) {
+	if r.turn != "" && one("select turn from turns where id=? and turn=?", r.id, r.turn) == nil {
+		fail(c, "unknown turn", 3, .turn_not_found); return
+	}
 	switch r.mode {
+	case "--queue":
+		if r.turn != "" {fail(c, "--queue takes a session ID", 2); return}
+		refs := make(Arr)
+		for row in query("select id||':'||turn ref from turns where id=? and status='queued' order by turn limit 256", r.id) {append(&refs, row["ref"])}
+		reply(
+			c,
+			Obj {
+				"id" = r.id,
+				"active_ref" = s["active_ref"],
+				"queued" = s["queued"],
+				"refs" = refs,
+				"truncated" = num(s["queued"]) > len(refs),
+			},
+		)
 	case "--capabilities":
 		reply(c, capabilities(s))
 	case "--config":
@@ -76,11 +94,17 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 		}
 		turns := make(Arr, 0, len(rows))
 		for &t in rows {
+			short_prompt := r.turn == "" && len(t["prompt"]) > 12288
+			short_result := r.turn == "" && len(t["result"]) > 65536
 			if r.turn == "" {
 				t["prompt"] = clip(t["prompt"], 12288)
 				t["result"] = clip(t["result"], 65536)
 			}
-			append(&turns, public_row(t))
+			item := public_row(t)
+			item["truncated"] = short_prompt || short_result
+			item["prompt_truncated"] = short_prompt
+			item["result_truncated"] = short_result
+			append(&turns, item)
 		}
 		o := public_row(s)
 		delete_key(&o, "commands")
@@ -97,14 +121,15 @@ wait_for_start :: proc(c: ^Client, id: string, ref := "") {
 wake :: proc(c: ^Client, immediate := false) {
 	switch state in c.state {
 	case Starting:
-		if !dirty[state.sid] {return}
+		if !immediate && !dirty[state.sid] {return}
 		s := one(
 			"select id,native,driver,fork_id,status,error reason,failure,can_load,model,effort from visible left join settings using(id) where id=?",
 			state.sid,
 		)
 		if s["status"] == "starting" {return}
 		s["ref"] = state.ref
-		if s["reason"] != "" {
+		if s["status"] == "failed" ||
+		   (s["reason"] != "" && s["reason"] != "released" && !immediate) {
 			reply(c, public_row(s), 1)
 			return
 		}
@@ -244,6 +269,38 @@ create :: proc(c: ^Client, r: Request) {
 		fail(c, "invalid executable or parent in this directory", 3)
 		return
 	}
+	// Serialize ordered scalar values, never a map or the launch environment.
+	signature := ""
+	if r.key != "" {
+		signature = encode(
+			[]string {
+				r.driver,
+				encode(r.args),
+				r.parent,
+				r.source,
+				r.fork_id,
+				r.model,
+				r.effort,
+				r.objective,
+				r.decisions,
+				r.artifacts,
+				r.open,
+			},
+		)
+		receipt := one(
+			"select signature,id,ref from creations where cwd=? and sender=? and key=?",
+			r.cwd,
+			r.sender,
+			r.key,
+		)
+		if receipt != nil {
+			if receipt["signature"] !=
+			   signature {fail(c, "key already used for a different session", 2, .key_conflict); return}
+			wait_for_start(c, receipt["id"], receipt["ref"])
+			wake(c, true)
+			return
+		}
+	}
 	switch r.driver {
 	case "acp", "codex", "claude", "pi":
 	case:
@@ -310,6 +367,8 @@ create :: proc(c: ^Client, r: Request) {
 	event(id, "", "created", r.parent)
 	ref := ""
 	if context_packet != "" {ref = enqueue(id, r.sender, context_packet)}
+	if r.key !=
+	   "" {query("insert into creations values(?,?,?,?,?,?)", r.cwd, r.sender, r.key, signature, id, ref)}
 	query("commit")
 	if launch(session(id, r.cwd), r.environment) == nil {
 		why := "cannot launch harness"
@@ -468,7 +527,7 @@ handle :: proc(c: ^Client, r: Request) {
 	case "ls":
 		rows := query(
 			`select id,driver,parent,program,status,can_load,error reason,failure,
-			(select count(*) from turns t where t.id=s.id and t.status='queued') queued,
+			queued,active_ref,
 			(select max(turn) from turns t where t.id=s.id) latest
 			from visible s where cwd=? order by created desc`,
 			r.cwd,
@@ -484,7 +543,7 @@ handle :: proc(c: ^Client, r: Request) {
 		s: Row
 		if r.cmd == "read" {
 			s = one(
-				"select id,native,driver,fork_id,status,error reason,failure,commands,protocol,can_load,model,effort from visible left join settings using(id) where id=? and cwd=?",
+				"select id,native,driver,fork_id,status,active_ref,queued,error reason,failure,commands,protocol,can_load,model,effort from visible left join settings using(id) where id=? and cwd=?",
 				r.id,
 				r.cwd,
 			)
@@ -543,6 +602,7 @@ handle :: proc(c: ^Client, r: Request) {
 			}
 		case "read":
 			if r.mode != "" &&
+			   r.mode != "--queue" &&
 			   r.mode != "--events" &&
 			   r.mode != "--packet" &&
 			   r.mode != "--capabilities" &&

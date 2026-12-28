@@ -264,7 +264,8 @@ list_harnesses :: proc(installed_only: bool) {
 	}
 	if machine {
 		fmt.println(encode(struct {
-				harnesses: [dynamic]Harness,
-			}{rows}))
+				schema_version: int,
+				harnesses:      [dynamic]Harness,
+			}{1, rows}))
 	}
 }

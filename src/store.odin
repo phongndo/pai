@@ -100,6 +100,8 @@ open_store :: proc() {
 		create table if not exists settings(
 			id text primary key, requested_model text default '', requested_effort text default '',
 			model text default '', effort text default '', options text default '[]');
+		create table if not exists creations(
+			cwd text,sender text,key text,signature text,id text,ref text,primary key(cwd,sender,key));
 		create table if not exists receipts(
 			id text, sender text, key text, turn integer, primary key(id,sender,key));
 		create index if not exists mailbox on turns(id,status,turn);
@@ -184,6 +186,8 @@ open_store :: proc() {
 		-- status are projections, never a second writable copy of a turn state.
 		create temp view visible as
 			select s.rowid created,s.id,s.native,s.parent,s.fork_id,s.cwd,s.program,s.error,s.failure,s.driver,s.protocol,s.can_load,s.commands,
+			(select s.id||':'||turn from turns t where t.id=s.id and t.status in ('running','cancelling')) active_ref,
+			(select count(*) from turns t where t.id=s.id and t.status='queued') queued,
 			case when exists (select 1 from pending p where p.id=s.id) then 'permission'
 			else coalesce((select status from turns t where t.id=s.id
 				and t.status in ('running','cancelling')),s.status) end as status

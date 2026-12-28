@@ -256,7 +256,9 @@ write_line :: proc(io: ^Stream, msg: string) {
 	append(&io.output, '\n')
 }
 
-reply :: proc(c: ^Client, data: Obj, code := 0) {
+reply :: proc(c: ^Client, payload: Obj, code := 0) {
+	data := payload
+	data["schema_version"] = i64(1)
 	// A reply can borrow the waiter's exact reference until serialization.
 	if c.shell.enabled {
 		shell_reply(c, data, code)

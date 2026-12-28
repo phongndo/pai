@@ -191,9 +191,10 @@ skill_cli :: proc(args: []string) {
 		if !machine {fmt.printf("%-10s %-15s %s\n", t.name, status, path)}
 	}
 	reply := Obj {
-		"skill"   = "pai",
-		"targets" = rows,
-		"dry_run" = dry || list,
+		"schema_version" = i64(1),
+		"skill"          = "pai",
+		"targets"        = rows,
+		"dry_run"        = dry || list,
 	}
 	if failed {reply["error"] = problem(.skill_conflict, "inspect each target, refusing unsafe or modified paths")}
 	if machine {fmt.println(encode(reply))}

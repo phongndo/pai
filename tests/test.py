@@ -20,6 +20,7 @@ def call(*args, code=0, cwd=None, sender="", stdin=None):
                        cwd=cwd or project, capture_output=True, timeout=12, text=True, input=stdin)
     assert p.returncode == code, (args[:2], p.returncode, p.stdout[:500], p.stderr[:500])
     response = json.loads(p.stdout)
+    assert response["schema_version"] == 1, args[:2]
     if code not in (0, 6):
         err = response["error"]
         assert err["code"] and err["message"] and type(err["retryable"]) is bool
@@ -69,7 +70,7 @@ def invalid_delivery(sid):
             sock.connect("pai.sock")
         finally:
             os.chdir(here)
-        data = dict(cmd="3/send", id=sid, mode="--resume", message="never enqueue",
+        data = dict(cmd="4/send", id=sid, mode="--resume", message="never enqueue",
                     cwd=str(project.resolve()), limit=1)
         sock.sendall(json.dumps(data).encode() + b"\n")
         assert sock.makefile("rb").readline().startswith(b"2")
@@ -529,10 +530,10 @@ def drivers():
 
 
 def run():
-    assert call("--version")["version"] == "0.3.0"
+    assert call("--version")["version"] == "0.4.0"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
-        assert all(r == {"sessions": []} for r in pool.map(lambda _: call("ls"), range(12)))
+        assert all(r["sessions"] == [] for r in pool.map(lambda _: call("ls"), range(12)))
     assert state.stat().st_mode & 0o077 == 0
     a = new("independent")
     b = new("", "--parent", a)
@@ -628,8 +629,15 @@ def run():
     assert wait(oversized, 5)["reason"] == "answer exceeds 1 MiB"
     large = send(b, "large")
     wait(large)
+    short_result = read(b)
+    assert short_result["truncated"] and short_result["result_truncated"]
+    assert not read(large)["truncated"]
     assert read(large)["result"] == "x" * 786432
-    assert read(b)["result"].endswith("…")
+    long_ref = send(b, "派" * 6000)
+    wait(long_ref)
+    assert read(b)["prompt_truncated"] and not read(long_ref)["prompt_truncated"]
+    assert call("read", b + ":999999999", "--events", code=3)["error"]["code"] == "turn_not_found"
+    assert short_result["result"].endswith("…")
     short = send(b, "small")
     wait(short)
     assert read(short)["result"] == "echo small"
@@ -643,17 +651,31 @@ def run():
     assert packet["truncated"] and "PRIVATE" not in str(packet)
     assert packet["source"] == src and packet["workspace"] == str(project.resolve())
     assert len(json.dumps(packet, ensure_ascii=False).encode()) < 12288
-    handoff = call("new", "--from", src, *fields, "--", sys.executable, agent)
+    create = ("new", "--key", "review", "--from", src, *fields, "--", sys.executable, agent)
+    with ThreadPoolExecutor(8) as pool:
+        copies = list(pool.map(lambda _: call(*create), range(8)))
+    handoff = copies[0]
+    assert len({(v["id"], v["ref"]) for v in copies}) == 1
+    assert call(*create, "wrong", code=2)["error"]["code"] == "key_conflict"
     dst = handoff["id"]
     assert handoff["ref"].startswith(dst + ":")
     wait(handoff["ref"])
-    assert read(dst)["ref"] == handoff["ref"]
+    assert [t["ref"] for t in call("read", dst, "--limit", "20")["turns"]] == [handoff["ref"]]
+    held = send(dst, "hold")
+    queue = [send(dst, str(i)) for i in range(21)]
+    assert call("read", dst, "--limit", "20")["active_ref"] == held
+    assert next(s for s in call("ls")["sessions"] if s["id"] == dst)["active_ref"] == held
+    assert call("read", dst, "--queue")["refs"] == queue
+    for item in queue:
+        call("stop", item)
+    call("stop", held)
+    wait(held, 5)
     failed = call("new", "--from", src, "--", sys.executable, agent, "wrong", code=1)
     assert wait(failed["ref"], 5)["status"] == "failed"
     assert read(failed["ref"])["reason"] == failed["error"]["message"]
     assert read(failed["ref"])["error"] == failed["error"]
     assert call("ls")["sessions"][0]["queued"] == "0"
-    assert json.loads(read(dst)["prompt"]) == packet
+    assert json.loads(read(handoff["ref"])["prompt"]) == packet
     call("new", "--from", src, "--", sys.executable, agent, cwd=root, code=3)
     flags = ["--from", src, "--model", "large", "--effort", "high"]
     configured = call("new", *flags, "--", sys.executable, agent, "options")
@@ -736,6 +758,7 @@ def run():
     assert wait(stranded, 5)["status"] == "failed"
     assert read(stranded)["reason"] == "daemon restarted"
     assert wait(old, 5)["status"] == "uncertain"
+    assert call(*create)["ref"] == handoff["ref"]
     assert call("send", a, "--key", "pending", "hold")["ref"] == old
     assert read(later)["status"] == "queued"
     wait(later, 5)

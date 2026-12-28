@@ -7,10 +7,10 @@ import "core:os"
 import "core:strings"
 import p "core:sys/posix"
 
-VERSION :: "0.3.0"
-VERSION_JSON :: `{"version":"` + VERSION + `"}`
+VERSION :: "0.4.0"
+VERSION_JSON :: `{"schema_version":1,"version":"` + VERSION + `"}`
 HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
-  new [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
+  new [--key KEY] [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
   new codex --fork ID              branch a whole native Codex thread
   new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
@@ -19,7 +19,7 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   wait ID[:TURN] ... [--result] [--timeout SECONDS]   first completion or blocker
   wait ID --after SEQ [--timeout SECONDS]   next 1..50 events, oldest first
   wait ID --commands [--timeout SECONDS]   wait for command discovery
-  read ID[:TURN] [--limit N | --capabilities | --commands | --config | --events | --packet]
+  read ID[:TURN] [--limit N | --queue | --capabilities | --commands | --config | --events | --packet]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   ls                               list sessions
   ls --harnesses [--installed]      show known launch commands
@@ -34,7 +34,7 @@ env :: proc(k: string) -> string {return os.get_env(k, context.allocator)}
 
 machine: bool
 die :: proc(msg: string, code := 2, fault := Fault.invalid_request) -> ! {
-	if machine {fmt.println(encode(Obj{"error" = problem(fault, msg)}))} else {fmt.eprintln("pai:", msg)}
+	if machine {fmt.println(encode(Obj{"schema_version" = i64(1), "error" = problem(fault, msg)}))} else {fmt.eprintln("pai:", msg)}
 	os.exit(code)
 }
 
@@ -95,6 +95,11 @@ parse :: proc(
 		switch r.cmd {
 		case "new":
 			switch flag {
+			case "--key":
+				if r.key != "" {return {}, "duplicate key", false}
+				r.key = take(&a) or_return
+				if len(r.key) < 1 ||
+				   len(r.key) > 128 {return {}, "key must be 1..128 bytes", false}
 			case "--driver":
 				if r.driver != "" {return {}, "duplicate --driver", false}
 				r.driver = take(&a) or_return
@@ -200,6 +205,7 @@ parse :: proc(
 				if r.limit < 1 || r.limit > 20 {return {}, "limit must be 1..20", false}
 			} else if r.mode == "" &&
 			   (flag == "--commands" ||
+					   flag == "--queue" ||
 					   flag == "--capabilities" ||
 					   flag == "--config" ||
 					   flag == "--events" ||
@@ -295,6 +301,7 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 				str(s["program"]),
 				cat("parent=", str(s["parent"])),
 				cat("queued=", str(s["queued"])),
+				str(s["active_ref"]),
 			)
 		}
 	case "read":
@@ -320,6 +327,7 @@ cli :: proc(argv: []string) {
 			fmt.println(
 				encode(
 					Obj {
+						"schema_version" = i64(1),
 						"version" = VERSION,
 						"commands" = Arr {
 							"new",
@@ -353,7 +361,7 @@ cli :: proc(argv: []string) {
 	}
 	if len(args) == 2 && args[0] == "--shell" && args[1] == "zsh" {
 		script := #load("pai.zsh", string)
-		if machine {fmt.println(encode(Obj{"shell" = "zsh", "script" = script}))} else {fmt.print(script)}
+		if machine {fmt.println(encode(Obj{"schema_version" = i64(1), "shell" = "zsh", "script" = script}))} else {fmt.print(script)}
 		return
 	}
 	if args[0] == "install" || args[0] == "uninstall" {skill_cli(args); return}
