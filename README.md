@@ -27,14 +27,25 @@ Set `PAI_NO_SETUP=1` to skip the picker or `PAI_INSTALL_DIR` to change the desti
 <summary>mise, Nix, npm and manual downloads</summary>
 
 ```sh
-mise use -g github:phongndo/pai
-nix profile add github:phongndo/pai
+mise use -g github:phongndo/pai@0.6.0
+nix profile add github:phongndo/pai#pai-bin
 npm install -g https://github.com/phongndo/pai/releases/latest/download/pai.tgz
 ```
 
-Try without installing globally with `nix run github:phongndo/pai -- --help` or
+Try without installing globally with `nix run github:phongndo/pai#pai-bin -- --help` or
 `npx -y --package=https://github.com/phongndo/pai/releases/latest/download/pai.tgz pai --help`.
+The version pin lets mise find a new release during its default waiting period.
 The npm tarball includes the four native executables and selects one locally.
+
+For NixOS, nix-darwin or Home Manager, add the flake as an input and use its
+overlay to get the pinned binary as `pkgs.pai`. The default flake package
+and `pkgs.pai-source` build from source.
+
+```nix
+inputs.pai.url = "github:phongndo/pai";
+# In your system configuration
+nixpkgs.overlays = [ inputs.pai.overlays.default ];
+```
 
 For a manual install, download the [archive](https://github.com/phongndo/pai/releases/latest)
 matching your machine and check it against `SHA256SUMS`. Extract `pai` into a
@@ -55,7 +66,7 @@ turn=$(pai send "$worker" 'Review the current changes. No edits. Cite files and 
 pai wait "$turn" --result --timeout 120
 ```
 
-A timeout leaves the work running. Save the printed turn reference or find
+A timeout leaves the work running. Keep the turn reference in `$turn` or find
 the session with `pai ls`. In the same directory you can read the result,
 continue the conversation or release the worker.
 

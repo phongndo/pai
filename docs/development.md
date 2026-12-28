@@ -91,8 +91,10 @@ pinned Odin release as the other targets. Independent `nix build --rebuild`
 comparisons matched on both macOS targets and x86-64 Linux.
 
 Tested on 2026-12-28 with native Apple Silicon and x86-64 Linux, and with Intel
-macOS binaries under Rosetta. Linux ARM64 was type-checked and the flake evaluated
-for all four systems. Native Linux ARM64 execution remains unverified.
+macOS binaries under Rosetta. The [0.6.0 release run](https://github.com/phongndo/pai/actions/runs/52409270932)
+also passed the full suite natively on Intel and Apple silicon Macs and
+on x86-64 and arm64 Linux. Each job tested the installer against valid and
+damaged downloads.
 
 ## Design references
 
