@@ -18,6 +18,14 @@ let
       flags = lib.splitString " " (old.env.NIX_CFLAGS_COMPILE or "");
     in
     {
+      # Build only the patched static archive. Avoid the SQLite shell,
+      # Tcl extension, docs and upstream mdevtest matrix on each CI runner.
+      # Pai runs its full database and recovery suite against the linked binary.
+      outputs = [ "out" ];
+      separateDebugInfo = false;
+      buildFlags = [ "libsqlite3.a" ];
+      doCheck = false;
+      installPhase = "install -Dm644 libsqlite3.a $out/lib/libsqlite3.a";
       env = old.env // {
         NIX_CFLAGS_COMPILE =
           lib.concatStringsSep " " (lib.subtractLists excluded flags)
