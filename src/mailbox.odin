@@ -154,7 +154,9 @@ wake :: proc(c: ^Client, immediate := false) {
 		return
 	case Observing:
 		if !immediate && state.scope == "" && !dirty[state.sid] {return}
-		if state.after != "" {poll_feed(c, state); return}
+		poll_feed(c, state)
+	case Discovering:
+		if !immediate && !dirty[state.sid] {return}
 		s := one("select id,status,commands from visible where id=?", state.sid)
 		if !connected(s) {
 			fail(c, "command discovery unavailable", 1, .session_offline)
@@ -227,7 +229,7 @@ wait_turns :: proc(c: ^Client, r: Request) {
 		id := r.args[0]
 		if session(id, r.cwd) ==
 		   nil {fail(c, "unknown session in this directory", 3, .session_not_found); return}
-		c.state = Observing {
+		c.state = Discovering {
 			sid      = keep(id),
 			deadline = until,
 		}

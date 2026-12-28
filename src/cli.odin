@@ -7,7 +7,7 @@ import "core:os"
 import "core:strings"
 import p "core:sys/posix"
 
-VERSION :: "0.5.0"
+VERSION :: "0.5.1"
 VERSION_JSON :: `{"schema_version":1,"version":"` + VERSION + `"}`
 HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   new [--name NAME] [--objective TEXT] [--key KEY] [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]

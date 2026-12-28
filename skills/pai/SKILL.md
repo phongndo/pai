@@ -82,6 +82,8 @@ pai --json wait "$turn" --result --timeout 120
   Use `pai --json ls --siblings` to find peers and `ls --children` to find your workers.
   Outside a managed session pass the parent ID with `ls --children ID`. Stay within
   the root delegation budget. Never wait for a turn blocked behind your own work.
+  On `wait_cycle`, return what you have or wait on an independent worker. Repeating
+  the same wait leaves the group blocked.
 - For a growing group use `pai --json wait --children --event completed --after "$cursor" --timeout 90`.
   From outside Pai supply the parent ID after `wait`. Start at 0. Handle the returned
   `.events[]` in order and persist `.cursor` after handling them. Match `.id` and

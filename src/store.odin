@@ -192,6 +192,17 @@ open_store :: proc() {
             unique(cwd,topic,program));
         create table if not exists outbox(hook integer,seq integer,id text,turn integer,at integer,
             primary key(hook,seq)) without rowid;
+        -- Only the oldest pending event can start. A terminal result belongs
+        -- to exactly that claim. Interrupted attempts pause the registration.
+        create trigger if not exists hook_edge before update of state,seq on hooks
+          when not coalesce((
+            (old.state in ('ready','ok','failed','timeout','launch_failed') and
+             new.state='running' and new.seq>old.seq and
+             new.seq=(select min(seq) from outbox where hook=old.id)) or
+            (old.state='running' and new.seq=old.seq and
+             new.state in ('ok','failed','timeout','launch_failed','uncertain'))
+          ),0)
+          begin select raise(abort,'invalid hook transition'); end;
         update hooks set state='uncertain',last_failure='uncertain',failure_seq=seq where state='running';
         `,
 			nil,

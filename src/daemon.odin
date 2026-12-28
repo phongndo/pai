@@ -39,6 +39,10 @@ Waiting :: struct {
 	operator, result: bool,
 	deadline:         int,
 }
+Discovering :: struct {
+	sid:      string,
+	deadline: int,
+}
 event_watchers: int
 Observing :: struct {
 	sid, after, cwd, scope, filter: string,
@@ -56,6 +60,7 @@ Client :: struct {
 		Starting,
 		Releasing,
 		Waiting,
+		Discovering,
 		Observing,
 		Writing,
 	},
@@ -170,6 +175,8 @@ deadline :: proc(peer: Peer) -> int {
 			return 0 // The adapter owns the setup deadline.
 		case Waiting:
 			return s.deadline
+		case Discovering:
+			return s.deadline
 		case Observing:
 			return s.deadline
 		case Writing:
@@ -234,8 +241,10 @@ release_wait :: proc(c: ^Client) {
 	case Starting:
 		delete(s.sid, heap)
 		delete(s.ref, heap)
+	case Discovering:
+		delete(s.sid, heap)
 	case Observing:
-		if s.after != "" && s.filter == "" {event_watchers -= 1}
+		if s.filter == "" {event_watchers -= 1}
 		delete(s.after, heap)
 		delete(s.cwd, heap)
 		delete(s.scope, heap)
@@ -626,11 +635,11 @@ serve :: proc() {
 			if events != {} {io_ready(peer, events)}
 			if at := deadline(peer); at > 0 && now >= at {
 				if c, ok := peer.(^Client); ok {
-					_, waiting := c.state.(Waiting)
-					_, discovering := c.state.(Observing)
-					if waiting || discovering {
+					switch _ in c.state {
+					case Waiting, Discovering, Observing:
 						fail(c, "wait timed out", 4, .wait_timeout)
 						continue
+					case Reading, Writing, Starting, Releasing, nil:
 					}
 				}
 				if x, ok := peer.(^Agent); ok {

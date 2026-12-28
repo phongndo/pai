@@ -2,12 +2,13 @@
 package pai
 
 import "core:c"
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import p "core:sys/posix"
 
 // The outbox shares the event transaction. Its records are deliberately
-// independent of prunable turn bodies. No trigger or timer without hooks.
+// independent of prunable turn bodies. No event trigger or timer without hooks.
 Hook_Job :: struct {
 	pid:          p.pid_t,
 	id, deadline: int,
@@ -181,10 +182,19 @@ start_job :: proc(h: Row) -> p.pid_t {
 	return pid
 }
 
-finish_job :: proc(id: int, state: string) {
-	if state == "ok" {
+Hook_Outcome :: enum {
+	ok,
+	failed,
+	timeout,
+	launch_failed,
+	uncertain,
+}
+
+finish_job :: proc(id: int, outcome: Hook_Outcome) {
+	if outcome == .ok {
 		query("update hooks set state='ok' where id=?", dec(id))
 	} else {
+		state := fmt.tprint(outcome)
 		query(
 			"update hooks set state=?,last_failure=?,failure_seq=seq where id=?",
 			state,
@@ -206,8 +216,8 @@ run_hooks :: proc(now: int) {
 			}
 			continue
 		}
-		state := "failed"
-		if job.expired {state = "timeout"} else if rc < 0 {state = "uncertain"} else if status == 0 {state = "ok"}
+		state := Hook_Outcome.failed
+		if job.expired {state = .timeout} else if rc < 0 {state = .uncertain} else if status == 0 {state = .ok}
 		finish_job(job.id, state)
 		unordered_remove(&jobs, i)
 	}
@@ -224,7 +234,7 @@ run_hooks :: proc(now: int) {
 		query("commit")
 		pid := start_job(h)
 		id := num(h["hook"])
-		if pid < 0 {finish_job(id, "launch_failed"); continue}
+		if pid < 0 {finish_job(id, .launch_failed); continue}
 		append(&jobs, Hook_Job{pid, id, now + num(h["timeout"]) * 1000, false})
 	}
 }

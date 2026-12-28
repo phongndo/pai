@@ -614,7 +614,7 @@ def drivers():
 
 
 def run():
-    assert call("--version")["version"] == "0.5.0"
+    assert call("--version")["version"] == "0.5.1"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
         assert all(r["sessions"] == [] for r in pool.map(lambda _: call("ls"), range(12)))
@@ -1255,9 +1255,28 @@ with open("hook-output", "a") as f:
             time.sleep(.025)
         raise AssertionError(item)
 
+    def forbidden(key, outcome, offset=0, pending=()):
+        db = sqlite3.connect(state / "pai.db")
+        try:
+            db.executemany("insert into outbox(hook,seq) values(?,?)", [(key, seq) for seq in pending])
+            db.execute("update hooks set state=?,seq=seq+? where id=?", (outcome, offset, key))
+        except sqlite3.IntegrityError as exc:
+            assert "invalid hook transition" in str(exc)
+        else:
+            raise AssertionError((key, outcome, offset))
+        finally:
+            db.rollback()
+            db.close()
+
+    forbidden(hook, "ok")
+    forbidden(hook, "running", 1)
+    forbidden(hook, "running", 2, pending=(1, 2))
+    forbidden(hook, None)
     refs = [send(sid, "secret body") for _ in range(2)]
     wait(refs[-1])
     status(hook, "ok")
+    forbidden(hook, "failed")
+    forbidden(hook, "running")
     assert log.read_text().splitlines() == refs
     assert status(timeout, "timeout")["failure_seq"] != "0"
     call("hook", "remove", timeout)
@@ -1276,6 +1295,7 @@ with open("hook-output", "a") as f:
     status(interrupted, "running")
     kill()
     status(interrupted, "uncertain")
+    forbidden(interrupted, "ready")
     status(armed, "ok")
     assert (project / "recovered").read_text() == "x"
     call("hook", "remove", armed)
