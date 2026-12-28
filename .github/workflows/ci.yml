@@ -30,6 +30,9 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
+          # Nix 2.36 dropped the x86_64-darwin installer.
+          install_url: https://releases.nixos.org/nix/nix-2.35.6/install
+          install_sha256: 6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e
           github_access_token: ${{ github.token }}
       - name: Build and run the integration suite
         run: |
