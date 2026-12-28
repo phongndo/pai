@@ -46,6 +46,7 @@ stdenv.mkDerivation {
   };
   postUnpack = "sourceRoot=$sourceRoot/src";
   nativeBuildInputs = [ odin ];
+  passthru.compiler = odin;
   # Keep diagnostic filenames without storing build directories or a
   # runtime reference to the compiler's standard library.
   # The Nix SDK omits the macOS SQLite stub. Use the pinned library's
