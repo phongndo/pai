@@ -1,0 +1,5 @@
+/result*
+/pai
+/.direnv/
+*.dSYM/
+__pycache__/
