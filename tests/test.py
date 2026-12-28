@@ -19,7 +19,11 @@ def call(*args, code=0, cwd=None, sender="", stdin=None):
     p = subprocess.run([pai, "--json", *args], env={**env, "PAI_SESSION": sender},
                        cwd=cwd or project, capture_output=True, timeout=12, text=True, input=stdin)
     assert p.returncode == code, (args[:2], p.returncode, p.stdout[:500], p.stderr[:500])
-    return json.loads(p.stdout)
+    response = json.loads(p.stdout)
+    if code not in (0, 6):
+        err = response["error"]
+        assert err["code"] and err["message"] and type(err["retryable"]) is bool
+    return response
 
 
 def new(mode="", *flags, code=0):
@@ -65,7 +69,7 @@ def invalid_delivery(sid):
             sock.connect("pai.sock")
         finally:
             os.chdir(here)
-        data = dict(cmd="send", id=sid, mode="--resume", message="never enqueue",
+        data = dict(cmd="2/send", id=sid, mode="--resume", message="never enqueue",
                     cwd=str(project.resolve()), limit=1)
         sock.sendall(json.dumps(data).encode() + b"\n")
         assert sock.makefile("rb").readline().startswith(b"2")
@@ -151,6 +155,12 @@ os.execv(sys.executable, [sys.executable, {agent!r}])
         sid = call("new", name, "--", *extra)["id"]
         assert json.loads(launch.read_text()) == argv + extra
         call("stop", sid, "--close")
+    config.write_text(json.dumps({"contract": [sys.executable, agent, "marker"]}))
+    suite = Path(__file__).with_name("live.py").resolve()
+    result = subprocess.check_output([sys.executable, suite, "--prompt", pai, "contract"],
+                                     cwd=project, env=env, timeout=15, text=True)
+    report = json.loads(result)
+    assert report["prompt"] == report["load"] == report["recall"] == "ok"
     config.unlink()
     # Saved argv stays valid after deleting a shortcut.
     assert call("send", sid, "--resume")["id"] == sid
@@ -164,8 +174,134 @@ os.execv(sys.executable, [sys.executable, {agent!r}])
     print("offline discovery, named launches, literal argv and custom registrations passed")
 
 
+def migration():
+    # Pre-0.2 databases have textual reasons, no protocol or event payloads.
+    state.mkdir(mode=0o700)
+    with sqlite3.connect(state / "pai.db") as db:
+        db.executescript("""
+            create table sessions(id text primary key, cwd text, parent text, program text,
+                argv text, native text, can_load integer, commands text, status text, error text);
+            create table turns(turn integer primary key, id text, sender text, prompt text,
+                status text, result text, reason text);
+            create table events(seq integer primary key, id text, turn integer,
+                kind text, detail text, at integer);
+            create table receipts(id text, sender text, key text, turn integer, primary key(id,sender,key));
+            insert into turns values(1,'old','','saved','done','original','end_turn');
+            insert into receipts values('old','','receipt',1);
+            insert into events values(1,'old',1,'tool_call','legacy output',1);
+            insert into turns values(2,'old','','possibly sent','running','','');
+        """)
+        db.execute("insert into sessions values('old',?,'','','[]','native',1,'[]','idle','')",
+                   (str(project.resolve()),))
+    assert read("old:1")["result"] == "original"
+    assert call("send", "old", "--key", "receipt", "saved")["ref"] == "old:1"
+    assert call("read", "old:1", "--events")["events"][0]["detail"] == "legacy output"
+    assert wait("old:2", 5)["error"]["code"] == "delivery_uncertain"
+    assert not call("read", "old", "--capabilities")["live"]
+    kill()
+    assert len(call("read", "old:2", "--events")["events"]) == 1
+    print("in-place migration and idempotent recovery passed")
+
+
+def contracts():
+    def caps(sid):
+        return call("read", sid, "--capabilities")
+
+    assert call("read", "unknown", code=3)["error"]["code"] == "session_not_found"
+    for mode, fault in [("authentication", "auth_required"), ("quota", "quota_exceeded"),
+                        ("opaque", "acp_error"), ("wrong", "protocol_unsupported"),
+                        ("v2-none", "acp_unsupported")]:
+        failure = call("new", "--", sys.executable, agent, mode, code=1)
+        err = failure["error"]
+        assert err["code"] == fault and not err["retryable"]
+        assert call("read", failure["id"])["error"] == err
+    for mode in ("ambiguous", "collision"):
+        failure = call("new", "--model", "large", "--", sys.executable, agent, mode, code=1)
+        assert failure["error"]["code"] == "model_unsupported"
+    legacy = new("legacy", "--model", "large", "--effort", "high")
+    assert caps(legacy)["protocol"] == 1
+    assert caps(legacy)["model_selection"] == caps(legacy)["effort_selection"] == "supported"
+    assert {o["method"] for o in call("read", legacy, "--config")["options"]} == {
+        "session/set_model", "session/set_config_option"}
+    ref = send(legacy, "hello")
+    wait(ref)
+    assert read(ref)["result"] == "large/high"
+    wait(send(legacy, "config-change"))
+    assert call("read", legacy)["model"] == "large" and call("read", legacy)["effort"] == ""
+    call("stop", legacy, "--close")
+    assert not caps(legacy)["live"] and caps(legacy)["commands"] == "unknown"
+    assert call("send", legacy, "--resume")["model"] == "large"
+    pending = new("pending")
+    assert caps(pending)["commands"] == "pending"
+    assert call("send", pending, "/echo", code=1)["error"]["code"] == "commands_pending"
+    timeout = call("wait", pending, "--commands", "--timeout", "1", code=4)
+    assert timeout["error"]["retryable"] and timeout["error"]["code"] == "wait_timeout"
+    empty = new("empty")
+    assert call("wait", empty, "--commands", "--timeout", "2")["availability"] == "unsupported"
+    assert call("send", empty, "/echo", code=1)["error"]["code"] == "command_unsupported"
+    late = new("late")
+    assert call("wait", late, "--commands", "--timeout", "2")["availability"] == "supported"
+    assert caps(new("fresh"))["resume"] == "unsupported"
+    print("structured errors, command readiness, legacy and ambiguous selectors passed")
+
+    snapshot = new("v2-empty")
+    assert caps(snapshot)["commands"] == caps(snapshot)["model_selection"] == "unsupported"
+    assert call("send", snapshot, "/stale", code=1)["error"]["code"] == "command_unsupported"
+    sid = new("v2", "--model", "large", "--effort", "high")
+    assert caps(sid)["protocol"] == 2 and caps(sid)["resume"] == "supported"
+    assert call("read", sid)["effort"] == "high"
+    assert [o["name"] for o in call("read", sid, "--commands")["commands"]] == ["echo"]
+    ref = send(sid, "ack-last")
+    follow = send(sid, "/echo hi")
+    wait(follow)
+    assert read(ref)["result"] == "one ack-last" and read(follow)["result"] == "one /echo hi"
+    events = call("read", ref, "--events")["events"]
+    assert [e["type"] for e in events[:3]] == ["completion", "tool", "progress"]
+    assert events[1]["data"]["toolCallId"] == "t1"
+    assert events[2]["data"]["completed"] == 1 and "PRIVATE" not in json.dumps(events)
+    for text in ("hold", "held", "hook"):
+        blocked = send(sid, text)
+        queued = send(sid, "next")
+        assert read(blocked)["status"] == "running" and read(queued)["status"] == "queued"
+        call("stop", blocked)
+        err = wait(blocked, 5)["error"]
+        assert err["code"] == ("acp_invalid_params" if text == "hook" else "turn_cancelled")
+        wait(queued)
+    ref = send(sid, "permission")
+    ticket = wait(ref, 6)
+    assert ticket["permission"]["title"] == "Review"
+    call("send", sid, "--select", ticket["ticket"], "no")
+    wait(ref)
+    withdrawn = send(sid, "withdraw")
+    # Both frames can arrive in different socket reads.
+    for _ in range(200):
+        if read(withdrawn)["status"] == "done":
+            break
+        time.sleep(.01)
+    wait(withdrawn)
+    events = call("read", withdrawn, "--events")["events"]
+    assert len([e for e in events if e["kind"] == "permission_cancelled"]) == 1
+    assert wait(send(sid, "no-reason"), 5)["status"] == "incomplete"
+    failure = send(sid, "failure")
+    err = wait(failure, 5)["error"]
+    assert err["code"] == "auth_required" and err["rpc_code"] == -32000
+    assert read(failure)["error"] == err
+    native = call("read", sid)["native"]
+    for text in ("mismatch", "unknown"):
+        uncertain = send(sid, text)
+        assert wait(uncertain, 5)["error"]["code"] == "delivery_uncertain"
+        assert call("send", sid, "--resume")["native"] == native
+    for mode in ("v2-no-sync", "v2-busy"):
+        busy = new(mode)
+        call("stop", busy, "--close")
+        assert call("send", busy, "--resume", code=1)["error"]["code"] == "session_busy"
+    kill()
+    assert read(failure)["error"] == err and wait(failure, 5)["error"] == err
+    print("v2 insertion, foreground ordering, cancellation, message replacement and resume passed")
+
+
 def run():
-    assert call("--version")["version"] == "0.1.0"
+    assert call("--version")["version"] == "0.2.0"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
         assert all(r == {"sessions": []} for r in pool.map(lambda _: call("ls"), range(12)))
@@ -237,7 +373,10 @@ def run():
         assert call("read", a)["status"] == "permission"
         assert next(s for s in call("ls")["sessions"] if s["id"] == a)["status"] == "permission"
         assert req["request"]["toolCall"]["title"] == "Check file"
+        peer = call("wait", perm, sender=b, code=6)
+        assert "request" not in peer and req["permission"] == peer["permission"]
         assert req["ref"] == perm
+        assert [o["kind"] for o in req["permission"]["choices"]] == ["allow_once", "reject_once"]
         ticket = req["ticket"]
         call("send", a, "--select", ticket, "allow_always", code=1)
         call("send", a, "--select", ticket, "allow_once", code=1, sender=b)
@@ -283,7 +422,8 @@ def run():
     assert read(dst)["ref"] == handoff["ref"]
     failed = call("new", "--from", src, "--", sys.executable, agent, "wrong", code=1)
     assert wait(failed["ref"], 5)["status"] == "failed"
-    assert read(failed["ref"])["reason"] == failed["error"]
+    assert read(failed["ref"])["reason"] == failed["error"]["message"]
+    assert read(failed["ref"])["error"] == failed["error"]
     assert call("ls")["sessions"][0]["queued"] == "0"
     assert json.loads(read(dst)["prompt"]) == packet
     call("new", "--from", src, "--", sys.executable, agent, cwd=root, code=3)
@@ -303,7 +443,7 @@ def run():
     assert restored["model"] == "large" and restored["effort"] == "high"
     for mode in ("ignored", ""):
         refused = call("new", *flags, "--", sys.executable, agent, mode, code=1)
-        assert refused["status"] == "failed" and "model" in refused["error"]
+        assert refused["status"] == "failed" and "model" in refused["error"]["message"]
         assert wait(refused["ref"], 5)["status"] == "failed"
         assert not any(e["kind"] == "running" for e in call("read", refused["ref"], "--events")["events"])
     new("options", "--effort", "high", code=1)
@@ -364,7 +504,7 @@ def run():
         unopened = (project / "unopened").read_text()
         stranded = read(unopened)["ref"]
         kill()
-        assert "disconnected" in opening.result()["error"]
+        assert "disconnected" in opening.result()["error"]["message"]
     assert wait(stranded, 5)["status"] == "failed"
     assert read(stranded)["reason"] == "daemon restarted"
     assert wait(old, 5)["status"] == "uncertain"
@@ -377,7 +517,7 @@ def run():
     assert read(command)["result"] == "echo /echo after restart"
     assert any(e["kind"] == "offline" for e in call("read", a, "--events")["events"])
     call("send", silent, "--resume")
-    assert "offline" in wait(blocked, 5)["error"]
+    assert "offline" in wait(blocked, 5)["error"]["message"]
     assert read(blocked)["status"] == "queued"
     call("stop", blocked)
     assert read(later)["result"] == "echo not yet"
@@ -390,10 +530,11 @@ def run():
     wait(burst)
     assert read(burst)["result"] == "burst done"
     with sqlite3.connect(state / "pai.db") as db:
-        events = db.execute("select kind,detail from events where turn=? order by seq",
+        events = db.execute("select kind,data from events where turn=? order by seq",
                             (burst.split(":")[1],)).fetchall()
         assert len(events) == 4004 and events[2][0] == "tool_call"
-        assert events[-2] == ("tool_call_update", "tool1 in_progress 3999")
+        assert events[-2][0] == "tool_call_update" and json.loads(events[-2][1])["title"] == "3999"
+        assert call("read", burst, "--events")["events"][1]["detail"] == "tool1 in_progress 3999"
         assert events[-1][0] == "done"
 
     saved = new("save")
@@ -406,7 +547,7 @@ def run():
             if (project / f"native-{stuck}.closing").exists():
                 break
             time.sleep(.01)
-        assert "closing" in call("send", stuck, "--resume", code=1)["error"]
+        assert "closing" in call("send", stuck, "--resume", code=1)["error"]["message"]
         wait(send(new(), "continue"))
         assert not closing.done()
         assert closing.result()["status"] == "offline"
@@ -448,6 +589,11 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
     try:
         run()
+        contracts()
+        kill()
+        state = root / "upgrade"
+        env["PAI_HOME"] = str(state)
+        migration()
         kill()
         state = root / "catalog"
         env["PAI_HOME"] = str(state)

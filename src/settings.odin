@@ -8,21 +8,35 @@ import "core:strings"
 Selector :: struct {
 	id, category, current: string,
 	values:                [dynamic]string,
+	method:                string,
 }
 
 valid_selection :: proc(s: string) -> bool {
 	return len(s) > 0 && len(s) <= 1024 && !strings.contains(s, "\x00")
 }
 
-selectors :: proc(res: Obj) -> (options: [dynamic]Selector) {
+selectors :: proc(res: Obj, protocol: int) -> (options: [dynamic]Selector) {
+	id_key := "configId" if protocol == 2 else "id"
+	ids: map[string]int
+	for item in arr(res["configOptions"]) {ids[str(obj(item)[id_key])] += 1}
+	modern_model := false
 	for item in arr(res["configOptions"]) {
 		o := obj(item)
-		id, category := str(o["id"]), str(o["category"])
+		id, category := str(o[id_key]), str(o["category"])
 		if category == "" {category = id}
-		if category != "model" && category != "thought_level" {continue}
+		switch category {
+		case "reasoning_effort", "reasoning-effort", "thinking_level", "thought_level", "effort":
+			category = "thought_level"
+		case "model":
+			modern_model = true
+		case:
+			continue
+		}
+		if ids[id] != 1 {continue}
 		if !valid_selection(id) || str(o["type"]) != "select" {continue}
 		s := Selector {
 			id       = id,
+			method   = "session/set_config_option",
 			category = category,
 			current  = str(o["currentValue"]),
 		}
@@ -38,7 +52,21 @@ selectors :: proc(res: Obj) -> (options: [dynamic]Selector) {
 				}
 			}
 		}
-		append(&options, s)
+		if len(s.values) > 0 {append(&options, s)}
+	}
+	if !modern_model && protocol == 1 {
+		models := obj(res["models"])
+		s := Selector {
+			id       = "model",
+			category = "model",
+			current  = str(models["currentModelId"]),
+			method   = "session/set_model",
+		}
+		for item in arr(models["availableModels"]) {
+			if value := str(obj(item)["modelId"]);
+			   valid_selection(value) {append(&s.values, value)}
+		}
+		if valid_selection(s.current) && len(s.values) > 0 {append(&options, s)}
 	}
 	return
 }
@@ -67,9 +95,43 @@ save_settings :: proc(id: string, options: [dynamic]Selector) {
 	)
 }
 
+// Config updates replace the config list, but v1 legacy models are a
+// separate surface. Preserve a legacy model until a modern one appears.
+refresh_settings :: proc(x: ^Agent, u: Obj) {
+	options := selectors(u, x.protocol)
+	if x.protocol == 1 {
+		for item in arr(u["configOptions"]) {
+			o := obj(item)
+			if str(o["category"]) == "model" || str(o["id"]) == "model" {
+				save_settings(x.sid, options)
+				return
+			}
+		}
+		previous := one("select options from settings where id=?", x.sid)["options"]
+		for entry in arr(decode(previous)) {
+			o := obj(entry)
+			if str(o["method"]) != "session/set_model" {continue}
+			s := Selector {
+				id       = "model",
+				category = "model",
+				method   = "session/set_model",
+				current  = str(o["current"]),
+			}
+			for v in arr(o["values"]) {append(&s.values, str(v))}
+			append(&options, s)
+		}
+	}
+	save_settings(x.sid, options)
+}
+
 // Changing model can replace the effort options. Re-evaluate the full ACP
 // response after every selection, and never issue the same request twice.
-configure_session :: proc(x: ^Agent, state: Opening, options: [dynamic]Selector) -> bool {
+configure_session :: proc(
+	x: ^Agent,
+	state: Opening,
+	options: [dynamic]Selector,
+	res: Obj,
+) -> bool {
 	r := one("select requested_model,requested_effort from settings where id=?", x.sid)
 	if r == nil {return true}
 	next := state
@@ -82,21 +144,92 @@ configure_session :: proc(x: ^Agent, state: Opening, options: [dynamic]Selector)
 		if s.current == want {continue}
 		next.stage = .Model if i == 0 else .Effort
 		if state.stage >= next.stage {
-			disconnect(x, cat("agent did not confirm ", name, " ", want))
+			disconnect(x, cat("agent did not confirm ", name, " ", want), .config_unconfirmed)
 			return false
 		}
 		for value in s.values {
 			if value != want {continue}
+			params := Obj {
+				"sessionId" = x.native,
+				"configId"  = s.id,
+				"value"     = value,
+			}
+			if x.protocol == 2 {params["type"] = "select"}
+			if s.method == "session/set_model" {
+				// The legacy success response is empty. Retain its advertised
+				// options only through the ordered configuration exchange.
+				snapshot := encode(
+					Obj{"models" = res["models"], "configOptions" = res["configOptions"]},
+				)
+				if len(snapshot) >
+				   262144 {disconnect(x, "legacy options exceed 256 KiB", .resource_limit); return false}
+				next.legacy = keep(snapshot)
+				params = Obj {
+					"sessionId" = x.native,
+					"modelId"   = value,
+				}
+			}
 			x.state = next
-			request(
-				x,
-				"session/set_config_option",
-				Obj{"sessionId" = x.native, "configId" = s.id, "value" = value},
-			)
+			request(x, s.method, params)
 			return false
 		}
-		disconnect(x, cat("agent did not advertise ", name, " ", want))
+		disconnect(
+			x,
+			cat("agent did not advertise ", name, " ", want),
+			.model_unsupported if i == 0 else .effort_unsupported,
+		)
 		return false
 	}
 	return true
+}
+
+connected :: proc(s: Row) -> bool {
+	switch s["status"] {
+	case "idle", "running", "permission", "cancelling":
+		return true
+	}
+	return false
+}
+
+discovery :: proc(s: Row) -> string {
+	if !connected(s) {return "unknown"}
+	if s["commands"] == "" {return "pending"}
+	return "unsupported" if s["commands"] == "[]" else "supported"
+}
+
+command_list :: proc(s: Row) -> Obj {
+	return Obj {
+		"id" = s["id"],
+		"status" = s["status"],
+		"availability" = discovery(s),
+		"commands" = decode(s["commands"] if connected(s) && s["commands"] != "" else "[]"),
+	}
+}
+
+// Report what Pai can actually route. A known resume method is never a
+// guarantee that the native agent retained this specific conversation.
+capabilities :: proc(s: Row) -> Obj {
+	live := connected(s)
+	protocol := num(s["protocol"])
+	resume, cancel, model, effort := "unknown", "unknown", "unknown", "unknown"
+	if s["native"] != "" {resume = "supported" if s["can_load"] == "1" else "unsupported"}
+	if live {
+		cancel = "supported"
+		model, effort = "unsupported", "unsupported"
+		if s["model"] != "" {model = "supported"}
+		if s["effort"] != "" {effort = "supported"}
+	}
+	return Obj {
+		"id" = s["id"],
+		"status" = s["status"],
+		"live" = live,
+		"protocol" = i64(protocol),
+		"resume" = resume,
+		"cancel" = cancel,
+		"commands" = discovery(s),
+		"model_selection" = model,
+		"effort_selection" = effort,
+		"permissions" = "operator_once",
+		"steer" = "unsupported",
+	}
 }

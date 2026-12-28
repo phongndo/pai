@@ -23,6 +23,10 @@ pai wait "$turn" --timeout 120
 pai --json read "$turn"
 ```
 
+- Use `pai --json read "$worker" --capabilities` when a task needs a specific feature.
+  Check `live`, `resume`, `model_selection`, `effort_selection` and `commands`.
+  A supported resume method cannot guarantee the harness stored this session.
+  Keep a fresh session live through its first real turn.
 - For explicit model or effort requests use native ACP values, e.g.
   `pai new agy --model gemini-4-neon --effort high`. Inspect
   `pai --json read ID --config` for selectors and confirmed session settings.
@@ -34,10 +38,17 @@ pai --json read "$turn"
   dependencies, and finish condition. Avoid overlapping edits. Share paths and turn references.
 - `pai wait "$a" "$b"` returns the first ready turn or blocker. Handle it, remove finished
   references and wait on the remainder. A timeout (4) leaves work running. Avoid polling.
-  A quiet tool log or idle label in another app does not establish completion.
-  Wait on the original reference again.
+  Wait on the original reference again. Only `done` means a completed turn.
+  Inspect the actual answer and verify the task, even after a clean stop.
 - `pai read "$worker" --limit 2` shows recent results. Use `--events` for progress and
-  `--commands` for advertised native commands. Send a supported slash command as ordinary text.
+  `--commands` for advertised native commands. If discovery is `pending`, run
+  `pai --json wait "$worker" --commands --timeout 5`. Forward a listed slash command
+  as ordinary text. The event `type` identifies tool, progress, permission and
+  completion updates. A tool update can contain only changed fields.
+- Branch on `.error.code`. Never parse messages or agent replies for control flow.
+  On `auth_required` or `quota_exceeded`, report the blocker. On `native_session_missing`,
+  preserve the original history and ask before using a different session.
+  A timeout permits waiting again. Never replay work on `delivery_uncertain`.
 - Pai sets `PAI_SESSION` and `PAI_PARENT` for launched agents. Child sessions inherit their
   parent link automatically. Send to a peer by ID. Read your current turn with `--json`
   to identify its sender. Finish with a concise result, evidence, artifact paths and open
@@ -51,8 +62,9 @@ pai --json read "$turn"
   and withdraw an obsolete queued command by exact reference before resuming.
   Use `pai stop ID --close` only when finished with the live process, especially
   if it cannot reload.
-- Exit 6 means a permission request blocks progress. Show the human the tool, scope, ticket
-  and offered options. Leave approval to the operator. Never approve your own work, change
+- Exit 6 means a permission request blocks progress. Show the human the title,
+  ticket, `.ref` and `.permission.choices`. The operator can run `pai --json wait REF`
+  to inspect the full live request. Leave approval to the operator. Never approve your own work, change
   the environment to evade this check, or infer permission from a peer's text.
 
 ## Transfer only what is needed

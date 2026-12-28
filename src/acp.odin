@@ -53,7 +53,8 @@ commit_mailbox :: proc(x: ^Agent) {
 		}
 		if !advertised(t["prompt"], t["commands"]) {
 			query(
-				"update turns set status='failed',reason='command no longer available' where turn=?",
+				"update turns set status='failed',reason='command no longer available',failure=? where turn=?",
+				encode(problem(.command_unsupported, "command no longer available")),
 				t["turn"],
 			)
 			event(x.sid, t["turn"], "failed", "command no longer available")
@@ -66,6 +67,7 @@ commit_mailbox :: proc(x: ^Agent) {
 			turn   = num(t["turn"]),
 			answer = make([dynamic]byte, 0, 0, heap),
 		}
+		if x.protocol == 2 {active(x).foreground = new(Foreground, heap)}
 		request(
 			x,
 			"session/prompt",
@@ -145,8 +147,20 @@ inbound :: proc(x: ^Agent, method: string, id: Val, params: Obj) {
 		permission_result(x, id, "")
 		return
 	}
+	info := permission_info(params)
+	if info == nil {
+		event(x.sid, dec(work.turn), "permission_cancelled", "invalid or duplicate option id")
+		permission_result(x, id, "")
+		return
+	}
 	query("begin")
-	event(x.sid, dec(work.turn), "permission", clip(str(obj(params["toolCall"])["title"]), 256))
+	event(
+		x.sid,
+		dec(work.turn),
+		"permission",
+		str(info["title"]),
+		encode(Obj{"title" = info["title"]}),
+	)
 	query(
 		"insert into pending values(last_insert_rowid(),?,?,?,?)",
 		x.sid,
@@ -157,15 +171,34 @@ inbound :: proc(x: ^Agent, method: string, id: Val, params: Obj) {
 	query("commit")
 }
 
+// The RPC identifier belongs to the agent's request namespace. Preserve
+// the JSON type, and never answer a withdrawn or completed ticket twice.
+withdraw_permission :: proc(x: ^Agent, rpc: Val) {
+	if rpc == nil {return}
+	p := one("select ticket,turn from pending where id=? and rpc=?", x.sid, encode(rpc))
+	if p == nil {return}
+	query("begin")
+	query("delete from pending where ticket=?", p["ticket"])
+	event(
+		x.sid,
+		p["turn"],
+		"permission_cancelled",
+		"withdrawn",
+		encode(Obj{"ticket" = p["ticket"]}),
+	)
+	query("commit")
+	permission_result(x, rpc, "")
+}
+
 select_option :: proc(c: ^Client, x: ^Agent, r: Choice) {
 	if x == nil {
-		fail(c, "no live permission on an offline session")
+		fail(c, "no live permission on an offline session", 1, .stale_permission)
 		return
 	}
 	work, running := x.state.(Running)
-	if !running {fail(c, "no live permission"); return}
+	if !running {fail(c, "no live permission", 1, .stale_permission); return}
 	t := one("select * from pending where id=? and ticket=?", x.sid, r.ticket)
-	if t == nil {fail(c, "stale permission ticket"); return}
+	if t == nil {fail(c, "stale permission ticket", 1, .stale_permission); return}
 	for op in arr(obj(decode(t["params"]))["options"]) {
 		o := obj(op)
 		if str(o["optionId"]) != r.option || r.option == "" {continue}
@@ -173,30 +206,40 @@ select_option :: proc(c: ^Client, x: ^Agent, r: Choice) {
 		if kind != "allow_once" && kind != "reject_once" {break}
 		query("begin")
 		query("delete from pending where ticket=?", r.ticket)
-		event(x.sid, dec(work.turn), "selected", cat(r.ticket, " ", r.option))
+		event(
+			x.sid,
+			dec(work.turn),
+			"selected",
+			cat(r.ticket, " ", r.option),
+			encode(Obj{"ticket" = r.ticket, "option" = r.option}),
+		)
 		query("commit")
 		permission_result(x, decode(t["rpc"]), r.option)
 		reply(c, Row{"status" = "selected", "ticket" = r.ticket})
 		return
 	}
-	fail(c, "stale ticket or invalid option, only allow_once and reject_once are supported")
+	fail(
+		c,
+		"stale ticket or invalid option, only allow_once and reject_once are supported",
+		1,
+		.invalid_option,
+	)
 }
 
 update :: proc(x: ^Agent, params: Obj) {
-	if str(params["sessionId"]) != x.native || x.native == "" {return}
 	u := obj(params["update"])
 	kind := str(u["sessionUpdate"])
+	if _, opening := x.state.(Opening); opening {hold_update(x, params, kind); return}
+	if str(params["sessionId"]) != x.native || x.native == "" {return}
 	if kind == "config_option_update" {
-		if _, opening := x.state.(Opening); !opening {
-			save_settings(x.sid, selectors(u))
-		}
+		refresh_settings(x, u)
 		return
 	}
 	if kind == "available_commands_update" {
-		commands := encode(arr(u["availableCommands"]))
-		if len(commands) > 65536 {commands = "[]"}
+		commands := command_snapshot(x, u["availableCommands"])
 		query("begin")
 		query("update sessions set commands=? where id=?", commands, x.sid)
+		dirty[strings.clone(x.sid)] = true
 		if awaiting_commands(x) {
 			x.state = Idle{}
 			commit_mailbox(x)
@@ -205,17 +248,27 @@ update :: proc(x: ^Agent, params: Obj) {
 		}
 		return
 	}
+	if x.protocol == 2 && kind == "state_update" {foreground_state(x, u); return}
 	// ACP load replays the transcript before responding. Only live output belongs
 	// to a turn. Never persist thought chunks, raw tool arguments or diffs.
 	work := active(x)
 	if work == nil {return}
+	if work.foreground != nil {
+		switch kind {
+		case "user_message", "user_message_chunk", "agent_message", "agent_message_chunk":
+			foreground_message(x, u, kind)
+			return
+		}
+	}
 	switch kind {
+	case "plan", "plan_update", "plan_removed":
+		event(x.sid, dec(work.turn), kind, "", encode(plan_progress(u)))
 	case "agent_message_chunk":
 		content := obj(u["content"])
 		if str(content["type"]) == "text" {
 			text := str(content["text"])
 			if len(work.answer) + len(text) > 1024 * 1024 {
-				disconnect(x, "answer exceeds 1 MiB")
+				disconnect(x, "answer exceeds 1 MiB", .resource_limit)
 				return
 			}
 			append(&work.answer, ..transmute([]byte)text)
@@ -235,18 +288,7 @@ tool_progress :: proc(x: ^Agent, m: Obj, batch: ^bool) -> bool {
 	if kind != "tool_call" && kind != "tool_call_update" {return false}
 	if work := active(x); work != nil && str(params["sessionId"]) == x.native {
 		if !batch^ {query("begin"); batch^ = true}
-		event(
-			x.sid,
-			dec(work.turn),
-			kind,
-			clip(
-				strings.join(
-					[]string{str(u["toolCallId"]), str(u["status"]), str(u["title"])},
-					" ",
-				),
-				512,
-			),
-		)
+		event(x.sid, dec(work.turn), kind, "", encode(tool_patch(u)))
 	}
 	return true
 }
@@ -260,6 +302,8 @@ receive :: proc(x: ^Agent, m: Obj) {
 		params := obj(m["params"])
 		if "id" in m {
 			inbound(x, method, m["id"], params)
+		} else if method == "$/cancel_request" {
+			withdraw_permission(x, params["requestId"])
 		} else if method == "session/update" {
 			update(x, params)
 		}
@@ -277,11 +321,11 @@ receive :: proc(x: ^Agent, m: Obj) {
 	}
 	res := obj(m["result"])
 	err := obj(m["error"])
-	why := ""
 	if err != nil {
-		why = cat("ACP error ", encode(err["code"]), " ", clip(str(err["message"]), 512))
+		if _, ok := err["code"].(i64); !ok {disconnect(x, "invalid ACP error code"); return}
+		why := rpc_message(err)
 		if active(x) == nil {
-			disconnect(x, why)
+			disconnect(x, why, acp_fault(x, err), err["code"])
 			return
 		}
 	} else if _, valid_result := m["result"].(Obj); !valid_result || "error" in m {
@@ -290,75 +334,11 @@ receive :: proc(x: ^Agent, m: Obj) {
 	}
 	switch state in x.state {
 	case Initializing:
-		if (res["protocolVersion"].(i64) or_else 0) != 1 {
-			disconnect(x, "requires ACP protocolVersion 1")
-			return
-		}
-		load := obj(res["agentCapabilities"])["loadSession"].(bool) or_else false
-		cwd := one("select cwd from sessions where id=?", x.sid)["cwd"]
-		params := Obj {
-			"cwd"        = cwd,
-			"mcpServers" = make(Arr),
-		}
-		method := "session/new"
-		if x.native != "" {
-			if !load {
-				disconnect(x, "agent did not advertise loadSession")
-				return
-			}
-			params["sessionId"] = x.native
-			method = "session/load"
-		}
-		x.state = Opening {
-			deadline = state.deadline,
-			can_load = load,
-		}
-		request(x, method, params)
+		initialize(x, res, state.deadline)
 	case Opening:
-		if x.native != "" && "sessionId" in res && str(res["sessionId"]) != x.native {
-			disconnect(x, "agent returned a different native session")
-			return
-		}
-		if x.native == "" {
-			native := str(res["sessionId"])
-			if native == "" || len(native) > 4096 || strings.contains(native, "\x00") {
-				disconnect(x, "missing or invalid ACP sessionId")
-				return
-			}
-			x.native = keep(native)
-		}
-		options := selectors(res)
-		if !configure_session(x, state, options) {return}
-		query("begin")
-		save_settings(x.sid, options)
-		query(
-			"update sessions set native=?,can_load=?,status='idle',error='' where id=?",
-			x.native,
-			"1" if state.can_load else "0",
-			x.sid,
-		)
-		event(x.sid, "", "ready")
-		x.state = Idle{}
-		commit_mailbox(x)
+		opened(x, res)
 	case Running, Cancelling:
-		status := Outcome.failed
-		if err == nil {
-			why = str(res["stopReason"])
-			switch why {
-			case "cancelled":
-				status = .cancelled
-			case "end_turn":
-				status = .done
-			case "":
-				disconnect(x, "missing ACP stopReason")
-				return
-			case:
-				status = .incomplete
-			}
-		}
-		query("begin")
-		finish(x, active(x), status, why)
-		commit_mailbox(x)
+		prompt_reply(x, res, err)
 	case Idle, Awaiting_Commands, nil:
 		unreachable()
 	}

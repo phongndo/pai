@@ -1,4 +1,4 @@
-"""Strict, deterministic ACP v1 peer. No provider or network access."""
+"""Strict, deterministic ACP v1 and v2 peer. No provider or network access."""
 import json
 import os
 import sys
@@ -55,13 +55,126 @@ def finish(text="", reason="end_turn"):
     active = None
 
 
+def v2():
+    global model, effort
+
+    def config():
+        result = options()
+        for o in result:
+            o["configId"] = o.pop("id")
+        return {"configOptions": result}
+
+    def state(value, **extra):
+        update("state_update", state=value, **extra)
+
+    def part(text):
+        return {"type": "text", "text": text}
+
+    busy = False
+    for line in sys.stdin:
+        m = json.loads(line)
+        op, p, rid = m.get("method"), m.get("params", {}), m.get("id")
+        assert m["jsonrpc"] == "2.0"
+        if op == "initialize":
+            assert p["protocolVersion"] == 2 and p["capabilities"] == {} and p["info"]["name"] == "pai"
+            emit(id=rid, result={"protocolVersion": 2, "info": {"name": "test", "version": "1"},
+                                 "capabilities": {} if mode == "v2-none" else {"session": {}}})
+        elif op in ("session/new", "session/resume"):
+            assert p["cwd"] == os.getcwd() and "replayFrom" not in p
+            if op == "session/resume":
+                assert p["sessionId"] == session
+                if mode != "v2-no-sync":
+                    state("running" if mode == "v2-busy" else "idle")
+            update("available_commands_update", availableCommands=[{"name": "stale", "type": "command"}])
+            update("config_option_update", **config())
+            snapshot = {} if mode == "v2-empty" else {**config(), "availableCommands": [
+                {"name": "echo", "type": "command"}, {"name": "future", "type": "other"}]}
+            emit(id=rid, result={"sessionId": session, **snapshot})
+        elif op == "session/set_config_option":
+            assert p["type"] == "select" and p["sessionId"] == session
+            if p["configId"] == "engine":
+                model = p["value"]
+            else:
+                assert p["configId"] == "reason"
+                effort = p["value"]
+            emit(id=rid, result=config())
+        elif op == "session/prompt":
+            assert not busy and p["sessionId"] == session
+            busy = True
+            request_id = rid
+            text = p["prompt"][0]["text"]
+            message = f"u{rid}"
+            state("idle", stopReason="end_turn")  # Initial snapshot.
+            state("running")
+            if text == "hook":
+                emit(id=rid, error={"code": -32602, "message": "rejected"})
+                continue
+            if text == "held":
+                continue
+            if text != "ack-last":
+                emit(id=rid, result={"messageId": message})
+            update("user_message_chunk", messageId="wrong" if text == "mismatch" else message,
+                   content=part(text))
+            if text in ("permission", "withdraw"):
+                state("requires_action")
+                emit(id="ask", method="session/request_permission", params={
+                    "title": "Review", "sessionId": session,
+                    "options": [{"kind": "reject_once", "name": "No", "optionId": "no"}]})
+                if text == "withdraw":
+                    for key in (1, "ask", "ask"):
+                        emit(method="$/cancel_request", params={"requestId": key})
+                continue
+            if text == "hold":
+                continue
+            if text == "failure":
+                state("idle", stopReason="error", error={"code": -32000, "message": "login"})
+            elif text == "unknown":
+                state("unknown")
+            else:
+                update("agent_message_chunk", messageId=f"a{rid}", content=part("replace"))
+                update("agent_message_chunk", messageId=f"b{rid}", content=part(text))
+                update("agent_message", messageId=f"a{rid}", content=[part("one")])
+                update("agent_thought_chunk", messageId=f"a{rid}", content=part("PRIVATE"))
+                update("agent_message_chunk", messageId=f"a{rid}", content=part(" "))
+                update("plan_update", planId="p", type="plan", entries=[
+                    {"status": "completed", "content": "PRIVATE"}, {"status": "in_progress"}])
+                update("tool_call_update", toolCallId="t1", status="completed",
+                       rawInput={"secret": "PRIVATE"}, title="Check file")
+                state("idle", **({} if text == "no-reason" else {"stopReason": "end_turn"}))
+                if text == "ack-last":
+                    time.sleep(.03)
+                    emit(id=rid, result={"messageId": message})
+            busy = False
+        elif op == "session/cancel":
+            assert busy and rid is None
+            if text == "held":
+                emit(id=request_id, error={"code": -32800, "message": "cancelled"})
+            state("idle", stopReason="cancelled")
+            busy = False
+        elif rid == "ask":
+            if text == "withdraw":
+                assert m["result"]["outcome"]["outcome"] == "cancelled"
+            else:
+                assert m["result"]["outcome"]["optionId"] == "no"
+            state("running")
+            state("idle", stopReason="end_turn")
+            busy = False
+        else:
+            raise AssertionError(op)
+
+
+if mode.startswith("v2"):
+    v2()
+    sys.exit(0)
+
+
 for line in sys.stdin:
     m = json.loads(line)
     assert m["jsonrpc"] == "2.0"
     op, params, rid = m.get("method"), m.get("params", {}), m.get("id")
     if op == "initialize":
-        assert params["clientCapabilities"] == {} and params["protocolVersion"] == 1
-        emit(id=rid, result={"protocolVersion": 2 if mode == "wrong" else 1,
+        assert params["clientCapabilities"] == {} and params["protocolVersion"] == 2 and params["capabilities"] == {}
+        emit(id=rid, result={"protocolVersion": 3 if mode == "wrong" else 1,
                              "agentCapabilities": {"loadSession": mode != "fresh"}})
     elif op in ("session/new", "session/load"):
         assert params["cwd"] == os.getcwd() and params["mcpServers"] == []
@@ -70,20 +183,51 @@ for line in sys.stdin:
             assert not sys.stdin.readline()  # Daemon interrupted during setup.
             break
         config = {"configOptions": options()} if mode in ("options", "ignored") else {}
+        if mode == "legacy":
+            config = {"models": {"currentModelId": model, "availableModels":
+                       [{"modelId": "small"}, {"modelId": "large"}]},
+                      "configOptions": [dict(id="reasoning_effort", type="select", currentValue=effort,
+                                             options=[{"value": "low"}, {"value": "high"}])]}
+        if mode == "ambiguous":
+            config = {"configOptions": options() + [dict(options()[1], id="also_model")]}
+        if mode == "collision":
+            config = {"configOptions": options() + [dict(options()[0], id="engine")]}
+        if mode in ("authentication", "quota", "opaque"):
+            err = {"code": -32000 if mode == "authentication" else -32603, "message": "quota login"}
+            if mode == "quota":
+                err["data"] = {"code": "insufficient_quota"}
+            emit(id=rid, error=err)
+            continue
         if op == "session/load":
             assert mode != "fresh" and params["sessionId"] == session
             chunk("old replay")
             if mode == "lost":
-                emit(id=rid, error={"code": -32000, "message": "missing session"})
+                emit(id=rid, error={"code": -32002, "message": "missing session"})
                 continue
             emit(id=rid, result={"sessionId": "other"} if mode == "swapped" else config)
         else:
             emit(id=rid, result={"sessionId": session, **config})
+        if mode == "pending":
+            continue
+        if mode == "empty":
+            update("available_commands_update", availableCommands=[])
+            continue
+        if mode == "late":
+            time.sleep(.2)
         if op == "session/load" and mode == "silent":
             continue
         if op == "session/load":
             time.sleep(.035)
         update("available_commands_update", availableCommands=[{"name": "echo", "description": "Echo"}])
+    elif op == "session/set_model":
+        assert mode == "legacy" and params == {"sessionId": session, "modelId": "large"}
+        model = "large"
+        emit(id=rid, result={})
+    elif op == "session/set_config_option" and mode == "legacy":
+        assert params["configId"] == "reasoning_effort"
+        effort = params["value"]
+        emit(id=rid, result={"configOptions": [dict(id="reasoning_effort", type="select",
+             currentValue=effort, options=[{"value": "low"}, {"value": "high"}])]})
     elif op == "session/set_config_option":
         assert params["sessionId"] == session and mode in ("options", "ignored")
         if params["configId"] == "engine":
@@ -99,6 +243,11 @@ for line in sys.stdin:
         active = rid
         text = params["prompt"][0]["text"]
         update("agent_thought_chunk", content={"type": "text", "text": "PRIVATE"})
+        if mode == "marker":
+            if "PAI_" in text:
+                Path("marker").write_text(text.split()[-1])
+            finish(Path("marker").read_text())
+            continue
         if text in ("hold", "revoke", "ignore-cancel"):
             continue
         if text == "crash":
@@ -106,11 +255,14 @@ for line in sys.stdin:
         if text == "broken":
             print("bad frame", flush=True)
             continue
-        if text == "config-change":
+        if text == "config-change" and mode == "legacy":
+            update("config_option_update", configOptions=[])
+            finish("changed")
+        elif text == "config-change":
             effort = "low"
             update("config_option_update", configOptions=options())
             finish("changed")
-        elif mode == "options":
+        elif mode in ("options", "legacy"):
             finish(model + "/" + effort)
         elif text == "wrong-id":
             emit(id=rid + 1, result={"stopReason": "end_turn"})

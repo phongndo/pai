@@ -28,7 +28,7 @@ let
 in
 stdenv.mkDerivation {
   pname = "pai";
-  version = "0.1.0";
+  version = "0.2.0";
   src = ../src;
   nativeBuildInputs = [ odin ];
   # Keep diagnostic filenames without storing build directories or a

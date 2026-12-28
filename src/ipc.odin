@@ -10,6 +10,9 @@ import p "core:sys/posix"
 import "core:time"
 import "core:unicode/utf8"
 
+// Prefix the verb so an old daemon cannot execute a newer request using
+// different semantics. No handshake or extra round trip on the hot path.
+WIRE :: "2/"
 Request :: struct {
 	cmd, cwd:                              string,
 	sender, id, turn:                      string `json:",omitempty"`,
@@ -110,12 +113,12 @@ start :: proc(exe: string) -> p.FD {
 		p.execve(argv[0], raw_data(argv[:]), raw_data(empty[:]))
 		p._exit(1)
 	}
-	if pid < 0 {die("cannot start daemon", 1)}
+	if pid < 0 {die("cannot start daemon", 1, .transport_error)}
 	for i in 0 ..< 150 {
 		time.sleep(time.Duration(min(i + 1, 20)) * time.Millisecond)
 		if fd := connect(); fd >= 0 {return fd}
 	}
-	die("daemon startup failed, check state directory and permissions", 1)
+	die("daemon startup failed, check state directory and permissions", 1, .transport_error)
 }
 
 call_daemon :: proc(r: Request) -> (int, string) {
@@ -131,13 +134,17 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	   p.chdir(cs(home)) != .OK {
 		die("expected private state directory (0700) owned by current user")
 	}
-	wire := cat(encode(r), "\n")
+	lost := Fault.delivery_uncertain
+	if r.cmd == "read" || r.cmd == "ls" || r.cmd == "wait" {lost = .transport_error}
+	request := r
+	request.cmd = cat(WIRE, r.cmd)
+	wire := cat(encode(request), "\n")
 	if len(wire) > MAX_FRAME {die("request too large")}
 	fd := start(exe)
 	for len(wire) > 0 {
 		n := p.write(fd, raw_data(wire), c.size_t(len(wire)))
 		if n < 0 && p.errno() == .EINTR {continue}
-		if n <= 0 {die("IPC write failed, verify with ls and read before retrying", 1)}
+		if n <= 0 {die("IPC write failed, verify with ls and read before retrying", 1, lost)}
 		wire = wire[n:]
 	}
 	out: [dynamic]byte
@@ -151,8 +158,11 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	}
 	if len(out) < 3 ||
 	   out[len(out) - 1] !=
-		   '\n' {die("daemon disconnected, verify with ls and read before retrying", 1)}
+		   '\n' {die("daemon disconnected, verify with ls and read before retrying", 1, lost)}
 	code := int(out[0] - '0')
 	payload := string(out[1:len(out) - 1])
+	if code != 0 && str(obj(decode(payload))["error"]) != "" {
+		die("older Pai daemon, finish its work and restart it", 1, .daemon_incompatible)
+	}
 	return code, payload
 }

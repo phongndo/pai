@@ -81,6 +81,7 @@ one :: proc(sql: cstring, args: ..string) -> Row {
 
 open_store :: proc() {
 	check_db(sqlite3_open("pai.db", &db))
+	statements = make(map[string]rawptr, 48, heap)
 	// Startup DDL runs once. Only recurring statements enter the cache.
 	check_db(
 		sqlite3_exec(
@@ -120,6 +121,28 @@ open_store :: proc() {
 			(old.status='running' and new.status='cancelling') or
 			(old.status in ('running','cancelling') and new.status in ('done','cancelled','incomplete','failed','uncertain')))
 			begin select raise(abort,'invalid turn transition'); end;
+	`,
+			nil,
+			nil,
+			nil,
+		),
+	)
+	// Additive migration under the same lock as recovery. No transcript
+	// rewrite and no assumptions about the contents of old error strings.
+	if one("select name from pragma_table_info('sessions') where name='failure'") == nil {
+		query("alter table sessions add column failure text default ''")
+		query("alter table sessions add column protocol integer default 0")
+		query("alter table turns add column failure text default ''")
+		query("alter table events add column data text default ''")
+	}
+	query(
+		"update sessions set failure=? where status not in ('offline','failed')",
+		encode(problem(.transport_error, "daemon restarted")),
+	)
+	check_db(
+		sqlite3_exec(
+			db,
+			`
 		insert into events(id,turn,kind,detail)
 			select id,turn,'uncertain','daemon restarted' from turns where status in ('running','cancelling');
 		update turns set status='uncertain', reason='daemon restarted' where status in ('running','cancelling');
@@ -132,13 +155,13 @@ open_store :: proc() {
 		insert into events(id,turn,kind,detail)
 			select t.id,t.turn,'failed',s.error from turns t join sessions s using(id)
 			where s.status='failed' and t.status='queued';
-		update turns set status='failed',reason=(select error from sessions s where s.id=turns.id)
+		update turns set status='failed',(reason,failure)=(select error,failure from sessions s where s.id=turns.id)
 			where status='queued' and id in (select id from sessions where status='failed');
 		create temp trigger failed_start after update of status on sessions when new.status='failed'
 			begin
 				insert into events(id,turn,kind,detail)
 					select id,turn,'failed',new.error from turns where id=new.id and status='queued';
-				update turns set status='failed',reason=new.error where id=new.id and status='queued';
+				update turns set status='failed',reason=new.error,failure=new.failure where id=new.id and status='queued';
 			end;
 		-- Install this guard after recovery so previous versions' live status
 		-- values are accepted on upgrade. Older binaries can still reopen the file.
@@ -152,7 +175,7 @@ open_store :: proc() {
 		-- Session availability belongs to the session. Active work and permission
 		-- status are projections, never a second writable copy of a turn state.
 		create temp view visible as
-			select s.rowid created,s.id,s.native,s.parent,s.cwd,s.program,s.error,s.can_load,s.commands,
+			select s.rowid created,s.id,s.native,s.parent,s.cwd,s.program,s.error,s.failure,s.protocol,s.can_load,s.commands,
 			case when exists (select 1 from pending p where p.id=s.id) then 'permission'
 			else coalesce((select status from turns t where t.id=s.id
 				and t.status in ('running','cancelling')),s.status) end as status
@@ -165,11 +188,17 @@ open_store :: proc() {
 			nil,
 		),
 	)
-	statements = make(map[string]rawptr, 32, heap)
 }
 
-event :: proc(id, turn, kind: string, detail := "") {
-	query("insert into events(id,turn,kind,detail) values(?,?,?,?)", id, turn, kind, detail)
+event :: proc(id, turn, kind: string, detail := "", data := "") {
+	query(
+		"insert into events(id,turn,kind,detail,data) values(?,?,?,?,?)",
+		id,
+		turn,
+		kind,
+		detail,
+		data,
+	)
 	if kind != "tool_call" && kind != "tool_call_update" {dirty[strings.clone(id)] = true}
 }
 
@@ -204,30 +233,44 @@ outcomes := [Outcome]string {
 	.uncertain  = "uncertain",
 }
 
-finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string) {
+finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string, failure := "") {
 	t := dec(work.turn)
 	status := outcomes[outcome]
+	if f := work.foreground; f != nil {
+		for m in f.messages {append(&work.answer, ..m.text[:])}
+
+	}
 	query(
-		"update turns set status=?,reason=?,result=? where turn=? and id=?",
+		"update turns set status=?,reason=?,result=?,failure=? where turn=? and id=?",
 		status,
 		reason,
 		string(work.answer[:]),
+		failure,
 		t,
 		x.sid,
 	)
 	query("delete from pending where id=?", x.sid)
 	event(x.sid, t, status, reason)
+	if work.foreground != nil {release_foreground(work.foreground)}
 	delete(work.answer)
 	x.state = Idle{}
 }
 
-offline :: proc(x: ^Agent, why: string) {
+offline :: proc(x: ^Agent, why: string, fault := Fault.transport_error, rpc: Val = nil) {
 	query("begin")
 	if work := active(x); work != nil {finish(x, work, .uncertain, why)}
 	// The in-memory ID may be provisional while setting up a new model.
 	status :=
 		"offline" if one("select native from sessions where id=?", x.sid)["native"] != "" else "failed"
-	query("update sessions set status=?,error=?,commands='[]' where id=?", status, why, x.sid)
+	failure := ""
+	if fault != .none {failure = encode(problem(fault, why, rpc))}
+	query(
+		"update sessions set status=?,error=?,failure=?,commands='' where id=?",
+		status,
+		why,
+		failure,
+		x.sid,
+	)
 	event(x.sid, "", status, why)
 	query("commit")
 }

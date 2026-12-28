@@ -7,7 +7,7 @@ import "core:os"
 import "core:strings"
 import p "core:sys/posix"
 
-VERSION :: "0.1.0"
+VERSION :: "0.2.0"
 HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   new [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
   new [options] -- PROGRAM [ARG ...]   custom ACP command
@@ -15,7 +15,8 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   send ID --select TICKET OPTION   answer a permission request
   send ID --resume                 load a disconnected session
   wait ID[:TURN] ... [--timeout SECONDS]   first completion or blocker
-  read ID[:TURN] [--limit N | --commands | --config | --events | --packet]
+  wait ID --commands [--timeout SECONDS]   wait for command discovery
+  read ID[:TURN] [--limit N | --capabilities | --commands | --config | --events | --packet]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   ls                               list sessions
   ls --harnesses [--installed]      show known launch commands
@@ -25,8 +26,8 @@ Use --json before the command. For --packet or --from, optionally supply
 env :: proc(k: string) -> string {return os.get_env(k, context.allocator)}
 
 machine: bool
-die :: proc(msg: string, code := 2) -> ! {
-	if machine {fmt.println(encode(Row{"error" = msg}))} else {fmt.eprintln("pai:", msg)}
+die :: proc(msg: string, code := 2, fault := Fault.invalid_request) -> ! {
+	if machine {fmt.println(encode(Obj{"error" = problem(fault, msg)}))} else {fmt.eprintln("pai:", msg)}
 	os.exit(code)
 }
 
@@ -139,7 +140,7 @@ parse :: proc(args: []string) -> (r: Request) {
 				}
 			}
 		case "wait":
-			if flag == "--timeout" {
+			if flag == "--commands" && r.mode == "" {r.mode = flag} else if flag == "--timeout" {
 				value := take(&a)
 				if !valid_turn(value) {die("timeout must be a decimal number of seconds")}
 				r.timeout = num(value)
@@ -156,6 +157,7 @@ parse :: proc(args: []string) -> (r: Request) {
 				if r.limit < 1 || r.limit > 20 {die("limit must be 1..20")}
 			} else if r.mode == "" &&
 			   (flag == "--commands" ||
+					   flag == "--capabilities" ||
 					   flag == "--config" ||
 					   flag == "--events" ||
 					   flag == "--packet") {r.mode = flag} else {die("invalid read option")}
@@ -199,7 +201,7 @@ parse :: proc(args: []string) -> (r: Request) {
 
 render :: proc(cmd: string, data: Obj, code: int) {
 	if code != 0 {
-		if msg := str(data["error"]); msg != "" {
+		if msg := str(obj(data["error"])["message"]); msg != "" && code != 5 {
 			fmt.eprintln("pai:", msg)
 		} else {
 			fmt.eprintln(encode(data))
@@ -216,7 +218,8 @@ render :: proc(cmd: string, data: Obj, code: int) {
 			fmt.println(str(data["status"]))
 		}
 	case "wait":
-		fmt.println(str(data["ref"]), str(data["status"]), str(data["reason"]))
+		if "commands" in
+		   data {fmt.println(encode(data))} else {fmt.println(str(data["ref"]), str(data["status"]), str(data["reason"]))}
 	case "ls":
 		for item in arr(data["sessions"]) {
 			s := obj(item)

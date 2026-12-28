@@ -34,6 +34,11 @@ Starting :: struct {
 }
 Waiting :: struct {
 	refs:     [dynamic]string,
+	operator: bool,
+	deadline: int,
+}
+Discovering :: struct {
+	sid:      string,
 	deadline: int,
 }
 Writing :: struct {
@@ -46,6 +51,7 @@ Client :: struct {
 		Starting,
 		Releasing,
 		Waiting,
+		Discovering,
 		Writing,
 	},
 }
@@ -56,6 +62,9 @@ Initializing :: struct {
 Opening :: struct {
 	deadline: int,
 	can_load: bool,
+	legacy:   string,
+	updates:  [dynamic]string,
+	buffered: int,
 	stage:    enum {
 		Setup,
 		Model,
@@ -67,8 +76,9 @@ Awaiting_Commands :: struct {
 }
 Idle :: struct {}
 Running :: struct {
-	turn:   int,
-	answer: [dynamic]byte,
+	turn:       int,
+	answer:     [dynamic]byte,
+	foreground: ^Foreground,
 }
 Cancelling :: struct {
 	work:     Running,
@@ -79,6 +89,7 @@ Agent :: struct {
 	pid:         p.pid_t,
 	sid, native: string,
 	rpc:         int,
+	protocol:    int,
 	state:       union {
 		Initializing,
 		Opening,
@@ -135,6 +146,8 @@ deadline :: proc(peer: Peer) -> int {
 			return 0 // The adapter owns the setup deadline.
 		case Waiting:
 			return s.deadline
+		case Discovering:
+			return s.deadline
 		case Writing:
 			return s.deadline
 		case nil:
@@ -150,7 +163,11 @@ deadline :: proc(peer: Peer) -> int {
 			return s.deadline
 		case Awaiting_Commands:
 			return s.deadline
-		case Idle, Running:
+		case Idle:
+			return 0
+		case Running:
+			if s.foreground !=
+			   nil {if end, ok := s.foreground.activity.(Ended); ok {return end.deadline}}
 			return 0
 		case nil:
 			return -1
@@ -186,6 +203,8 @@ release_wait :: proc(c: ^Client) {
 	case Starting:
 		delete(s.sid, heap)
 		delete(s.ref, heap)
+	case Discovering:
+		delete(s.sid, heap)
 	case Waiting:
 		for ref in s.refs {delete(ref, heap)}
 		delete(s.refs)
@@ -226,14 +245,14 @@ reply :: proc(c: ^Client, data: any, code := 0) {
 	c.state = Writing{ms() + 10000}
 }
 
-fail :: proc(c: ^Client, msg: string, code := 1) {
-	reply(c, Row{"error" = msg}, code)
+fail :: proc(c: ^Client, msg: string, code := 1, fault := Fault.invalid_request) {
+	reply(c, Obj{"error" = problem(fault, msg)}, code)
 }
 
-disconnect :: proc(peer: Peer, why: string) {
+disconnect :: proc(peer: Peer, why: string, fault := Fault.protocol_error, rpc: Val = nil) {
 	switch x in peer {
 	case ^Agent:
-		offline(x, why)
+		offline(x, why, fault, rpc)
 		retire(x, false)
 	case ^Client:
 		release_wait(x)
@@ -294,7 +313,9 @@ launch :: proc(s: Row, environment: []string) -> ^Agent {
 		x,
 		"initialize",
 		Obj {
-			"protocolVersion" = i64(1),
+			"protocolVersion" = i64(2),
+			"capabilities" = make(Obj),
+			"info" = Obj{"name" = "pai", "version" = VERSION},
 			"clientCapabilities" = make(Obj),
 			"clientInfo" = Obj{"name" = "pai", "version" = VERSION},
 		},
@@ -313,7 +334,7 @@ flush :: proc(peer: Peer, io: ^Stream) {
 	bytes := io.output[io.sent:]
 	n := p.write(io.writer, raw_data(bytes), c.size_t(len(bytes)))
 	if n < 0 {
-		if !transient() {disconnect(peer, "write failed")}
+		if !transient() {disconnect(peer, "write failed", .transport_error)}
 		return
 	}
 	io.sent += int(n)
@@ -330,7 +351,7 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 	n := p.read(io.fd, &buf[0], len(buf))
 	if n < 0 && transient() {return}
 	if n <= 0 {
-		disconnect(peer, "ACP subprocess disconnected")
+		disconnect(peer, "ACP subprocess disconnected", .transport_error)
 		return
 	}
 	start := len(io.input)
@@ -352,7 +373,10 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 			r: Request
 			if json.unmarshal_string(line, &r, .JSON) != nil {
 				fail(x, "invalid request", 2)
+			} else if !strings.has_prefix(r.cmd, WIRE) {
+				fail(x, "incompatible client, update Pai", 2, .daemon_incompatible)
 			} else {
+				r.cmd = r.cmd[len(WIRE):]
 				handle(x, r)
 			}
 			delete(io.input)
@@ -498,18 +522,24 @@ serve :: proc() {
 			if events != {} {io_ready(peer, events)}
 			if at := deadline(peer); at > 0 && now >= at {
 				if c, ok := peer.(^Client); ok {
-					if _, waiting := c.state.(Waiting); waiting {
-						fail(c, "wait timed out", 4)
+					_, waiting := c.state.(Waiting)
+					_, discovering := c.state.(Discovering)
+					if waiting || discovering {
+						fail(c, "wait timed out", 4, .wait_timeout)
 						continue
 					}
 				}
 				if x, ok := peer.(^Agent); ok {
 					if _, waiting := x.state.(Awaiting_Commands); waiting {
-						disconnect(x, "no command list after reload, queued commands retained")
+						disconnect(
+							x,
+							"no command list after reload, queued commands retained",
+							.agent_timeout,
+						)
 						continue
 					}
 				}
-				disconnect(peer, "ACP deadline expired")
+				disconnect(peer, "ACP deadline expired", .agent_timeout)
 			}
 		}
 		if .IN in fds[0].revents {

@@ -1,0 +1,112 @@
+#+feature dynamic-literals
+package pai
+
+import "core:strings"
+
+// Keep ACP patches as patches. Absence differs from an explicit null.
+// Only these scalar fields belong in durable history.
+tool_patch :: proc(u: Obj) -> Obj {
+	o := make(Obj, 4)
+	fields := []string{"toolCallId", "title", "kind", "status"}
+	for key in fields {
+		value, ok := u[key]
+		if !ok {continue}
+		if s, valid := value.(string); valid {
+			o[key] = clip(s, 256)
+		} else if value == nil {o[key] = nil}
+	}
+	return o
+}
+
+plan_progress :: proc(u: Obj) -> Obj {
+	completed, running := i64(0), i64(0)
+	entries := arr(u["entries"])
+	for v in entries {
+		switch str(obj(v)["status"]) {
+		case "completed":
+			completed += 1
+		case "in_progress":
+			running += 1
+		}
+	}
+	return Obj {
+		"plan_id" = clip(str(u["planId"]), 256),
+		"total" = i64(len(entries)),
+		"completed" = completed,
+		"in_progress" = running,
+	}
+}
+
+// The raw ACP request is available only while the ticket is live. Show
+// callers the same safe choices the operator path actually accepts.
+permission_info :: proc(params: Obj) -> Obj {
+	title := str(params["title"])
+	if title == "" {title = str(obj(params["toolCall"])["title"])}
+	choices := make(Arr)
+	seen: map[string]bool
+	for v in arr(params["options"]) {
+		o := obj(v)
+		id, kind := str(o["optionId"]), str(o["kind"])
+		if !valid_selection(id) || seen[id] {return nil}
+		seen[id] = true
+		if kind == "allow_once" || kind == "reject_once" {
+			append(&choices, Obj{"id" = id, "kind" = kind, "name" = clip(str(o["name"]), 256)})
+		}
+	}
+	return Obj{"title" = clip(title, 256), "choices" = choices}
+}
+
+history :: proc(id, turn: string) -> Obj {
+	rows := query(
+		`select seq,turn,kind,detail,at,data from events where id=? and (?='' or turn=?)
+		order by seq desc limit 50`,
+		id,
+		turn,
+		turn,
+	)
+	events := make(Arr, 0, len(rows))
+	for r in rows {
+		kind := r["kind"]
+		detail := r["detail"]
+		category := "session" if r["turn"] == "" else "turn"
+		data := make(Obj)
+		if r["data"] != "" {data = obj(decode(r["data"]))}
+		switch kind {
+		case "tool_call", "tool_call_update":
+			category = "tool"
+			// Derive the human summary on bounded reads. Old events only have detail.
+			if r["data"] != "" {
+				fields := []string {
+					str(data["toolCallId"]),
+					str(data["status"]),
+					str(data["title"]),
+				}
+				detail = clip(strings.join(fields, " "), 512)
+			}
+		case "plan", "plan_update", "plan_removed":
+			category = "progress"
+		case "permission", "permission_cancelled", "selected":
+			category = "permission"
+			if kind == "permission" {data["ticket"] = r["seq"]}
+		case "done", "cancelled", "incomplete", "uncertain", "failed":
+			if r["turn"] != "" {
+				category = "completion"
+				data["status"] = kind
+				data["reason"] = r["detail"]
+			}
+		}
+		append(
+			&events,
+			Obj {
+				"seq" = r["seq"],
+				"turn" = r["turn"],
+				"kind" = kind,
+				"detail" = detail,
+				"at" = r["at"],
+				"type" = category,
+				"data" = data,
+			},
+		)
+	}
+	return Obj{"events" = events}
+}

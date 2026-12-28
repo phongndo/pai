@@ -165,7 +165,8 @@ catalog :: proc() -> (entries: [dynamic]Harness) {
 
 resolve :: proc(name, cwd: string) -> string {
 	path := executable(name, strings.split(env("PATH"), ":"))
-	if path == "" {die(cat("ACP executable not found or not executable: ", name))}
+	if path ==
+	   "" {die(cat("ACP executable not found or not executable: ", name), 2, .executable_not_found)}
 	if strings.has_prefix(path, "/") {return path}
 	return cat(cwd, "/", path)
 }
@@ -185,6 +186,8 @@ launch_args :: proc(name: string, extra: []string) -> []string {
 			name,
 			", see pai ls --harnesses or use pai new -- PROGRAM [ARG ...]",
 		),
+		2,
+		.harness_not_found,
 	)
 }
 
