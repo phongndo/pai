@@ -148,6 +148,11 @@ def run():
     assert read(child)["sender"] == a
     print("scoped handoff and nested agent invocation passed")
 
+    stubborn = new()
+    abandoned = send(stubborn, "ignore-cancel")
+    call("stop", abandoned)
+    assert call("wait", abandoned, "--timeout", "9", code=5)["status"] == "uncertain"
+    assert read(abandoned)["reason"] == "ACP deadline expired"
     new("wrong", code=1)
     fresh = new("fresh")
     call("stop", fresh, "--close")
@@ -185,4 +190,3 @@ with tempfile.TemporaryDirectory() as tmp:
         run()
     finally:
         kill()
-

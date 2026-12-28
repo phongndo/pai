@@ -56,7 +56,7 @@ for line in sys.stdin:
         active = rid
         text = params["prompt"][0]["text"]
         update("agent_thought_chunk", content={"type": "text", "text": "PRIVATE"})
-        if text in ("hold", "revoke"):
+        if text in ("hold", "revoke", "ignore-cancel"):
             continue
         if text == "crash":
             sys.exit(10)
@@ -90,6 +90,8 @@ for line in sys.stdin:
             finish(text)
     elif op == "session/cancel":
         assert rid is None and params["sessionId"] == session and not pending
+        if text == "ignore-cancel":
+            continue
         if text == "revoke":
             update("available_commands_update", availableCommands=[])
         finish(reason="cancelled")
@@ -104,4 +106,3 @@ for line in sys.stdin:
             finish(outcome["optionId"])
     else:
         raise AssertionError(m)
-
