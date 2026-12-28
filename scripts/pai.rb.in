@@ -1,0 +1,43 @@
+class Pai < Formula
+  desc "Dispatch and coordinate native coding agents and ACP sessions"
+  homepage "https://github.com/phongndo/pai"
+  version "@version@"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      @aarch64-darwin@
+    end
+
+    on_intel do
+      @x86_64-darwin@
+    end
+  end
+
+  on_linux do
+    on_arm do
+      @aarch64-linux@
+    end
+
+    on_intel do
+      @x86_64-linux@
+    end
+  end
+
+  def install
+    bin.install "pai"
+    (share/"pai").install "skills"
+  end
+
+  def caveats
+    <<~EOS
+      To choose which coding agents get the Pai skill and integrations, run:
+        pai install
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/pai --version")
+    assert_match "codex", shell_output("#{bin}/pai install skill --list")
+  end
+end

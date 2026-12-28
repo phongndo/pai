@@ -3,3 +3,4 @@
 /.direnv/
 *.dSYM/
 __pycache__/
+/dist/
