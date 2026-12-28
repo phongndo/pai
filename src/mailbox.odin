@@ -27,7 +27,14 @@ packet :: proc(r: Request, ref: string) -> Obj {
 read_session :: proc(c: ^Client, r: Request, s: Row) {
 	switch r.mode {
 	case "--commands":
-		reply(c, Obj{"id" = r.id, "commands" = decode(s["commands"]), "status" = s["status"]})
+		reply(
+			c,
+			Obj {
+				"id" = r.id,
+				"commands" = decode(s["commands"] if s["commands"] != "" else "[]"),
+				"status" = s["status"],
+			},
+		)
 	case "--events":
 		rows := query(
 			`select seq,turn,kind,detail,at from events where id=? and (?='' or turn=?)
@@ -80,19 +87,17 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 	}
 }
 
-wait_for_start :: proc(c: ^Client, id: string) {
-	c.state = Starting{keep(id)}
+wait_for_start :: proc(c: ^Client, id: string, ref := "") {
+	c.state = Starting{keep(id), keep(ref)}
 }
 
 wake :: proc(c: ^Client, immediate := false) {
 	switch state in c.state {
 	case Starting:
 		if !dirty[state.sid] {return}
-		s := one(
-			"select id,native,status,error,can_load,(select id||':'||max(turn) from turns where id=s.id) ref from visible s where id=?",
-			state.sid,
-		)
+		s := one("select id,native,status,error,can_load from visible where id=?", state.sid)
 		if s["status"] == "starting" {return}
+		s["ref"] = state.ref
 		if s["error"] != "" {
 			reply(c, s, 1)
 			return
@@ -200,14 +205,25 @@ create :: proc(c: ^Client, r: Request) {
 		encode(r.args),
 	)
 	event(id, "", "created", r.parent)
-	if context_packet != "" {enqueue(id, r.sender, context_packet)}
+	ref := ""
+	if context_packet != "" {ref = enqueue(id, r.sender, context_packet)}
 	query("commit")
 	if launch(session(id, r.cwd), r.environment) == nil {
 		query("update sessions set status='failed',error='launch failed' where id=?", id)
-		fail(c, "cannot launch ACP process")
+		event(id, "", "failed", "launch failed")
+		reply(
+			c,
+			Row {
+				"id" = id,
+				"ref" = ref,
+				"status" = "failed",
+				"error" = "cannot launch ACP process",
+			},
+			1,
+		)
 		return
 	}
-	wait_for_start(c, id)
+	wait_for_start(c, id, ref)
 }
 
 // Validate the flat IPC envelope once. A prompt, a permission answer and a
@@ -297,7 +313,12 @@ stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 				t["turn"],
 			)
 			event(r.id, t["turn"], "cancelled", "before dispatch")
-			query("commit")
+			if x != nil && awaiting_commands(x) {
+				x.state = Idle{}
+				commit_mailbox(x)
+			} else {
+				query("commit")
+			}
 			reply(c, Row{"status" = "cancelled", "ref" = t["ref"]})
 			return
 		}
@@ -381,7 +402,10 @@ handle :: proc(c: ^Client, r: Request) {
 					fail(c, "need an offline native session with loadSession"); return
 				}
 				if launch(s, m.environment) == nil {fail(c, "cannot relaunch agent"); return}
-				query("update sessions set status='starting',error='' where id=?", r.id)
+				query(
+					"update sessions set status='starting',error='',commands='' where id=?",
+					r.id,
+				)
 				wait_for_start(c, r.id)
 			case nil:
 				fail(c, "invalid delivery", 2)

@@ -156,6 +156,10 @@ os.execv(sys.executable, [sys.executable, {agent!r}])
     assert call("send", sid, "--resume")["id"] == sid
     wait(send(sid, "follow-up"))
     call("stop", sid, "--close")
+    (path / "agy").rename(path / "antigravity")
+    sid = call("new", "agy")["id"]
+    assert json.loads(launch.read_text()) == ["antigravity", "acp"]
+    call("stop", sid, "--close")
     env["PATH"] = original
     print("offline discovery, named launches, literal argv and custom registrations passed")
 
@@ -175,6 +179,10 @@ def run():
     call("new", "--parent", a, "--", sys.executable, agent, cwd=root, code=3)
     call("send", a, "/missing", code=1)
     assert call("read", a, "--commands")["commands"][0]["name"] == "echo"
+    for value in ("5m", "5x", "1.5", "-1", "1_0", "99999999999999999999"):
+        call("read", a, "--limit", value, code=2)
+        call("wait", a, "--timeout", value, code=2)
+    wait(send(a, "/tmp/example.txt review this path"))
     hold = send(a, "hold")
     queued = send(a, "after")
     dropped = send(a, "skip")
@@ -242,6 +250,15 @@ def run():
             assert read(perm)["result"] == opt
         call("send", a, "--select", ticket, "allow_once", code=1)
         wait(blocked)
+    multiple = send(a, "multiple")
+    first = wait(multiple, 6)
+    call("send", a, "--select", first["ticket"], "reject_once")
+    second = wait(multiple, 6)
+    assert first["ticket"] != second["ticket"]
+    call("send", a, "--select", second["ticket"], "allow_once")
+    wait(multiple)
+    oversized = send(new(), "oversized")
+    assert wait(oversized, 5)["reason"] == "answer exceeds 1 MiB"
     large = send(b, "large")
     wait(large)
     assert read(large)["result"] == "x" * 786432
@@ -262,7 +279,12 @@ def run():
     handoff = call("new", "--from", src, *fields, "--", sys.executable, agent)
     dst = handoff["id"]
     assert handoff["ref"].startswith(dst + ":")
-    wait(dst)
+    wait(handoff["ref"])
+    assert read(dst)["ref"] == handoff["ref"]
+    failed = call("new", "--from", src, "--", sys.executable, agent, "wrong", code=1)
+    assert wait(failed["ref"], 5)["status"] == "failed"
+    assert read(failed["ref"])["reason"] == failed["error"]
+    assert call("ls")["sessions"][0]["queued"] == "0"
     assert json.loads(read(dst)["prompt"]) == packet
     call("new", "--from", src, "--", sys.executable, agent, cwd=root, code=3)
     parent = send(a, "delegate")
@@ -304,7 +326,11 @@ def run():
     call("send", b, "--resume")
     before = call("read", a)["native"]
     old = call("send", a, "--key", "pending", "hold")["ref"]
+    command = send(a, "/echo after restart")
     later = send(a, "not yet")
+    silent = new("silent")
+    send(silent, "hold")
+    blocked = send(silent, "/echo retained")
     kill()
     assert wait(old, 5)["status"] == "uncertain"
     assert call("send", a, "--key", "pending", "hold")["ref"] == old
@@ -313,11 +339,32 @@ def run():
     call("send", a, "unsafe retry", code=1)
     assert call("send", a, "--resume")["native"] == before
     wait(later)
+    assert read(command)["result"] == "echo /echo after restart"
+    assert any(e["kind"] == "offline" for e in call("read", a, "--events")["events"])
+    call("send", silent, "--resume")
+    assert "offline" in wait(blocked, 5)["error"]
+    assert read(blocked)["status"] == "queued"
+    call("stop", blocked)
     assert read(later)["result"] == "echo not yet"
     assert read(old)["status"] == "uncertain"
     assert [e["kind"] for e in call("read", old, "--events")["events"]] == ["uncertain", "running", "queued"]
     call("stop", a, "--close")
     print("negotiation, failure, crash recovery and replay checks passed")
+
+    def plain(*args, code=0):
+        p = subprocess.run([pai, *args], cwd=project, env=env, text=True,
+                           capture_output=True, timeout=10)
+        assert p.returncode == code, (args, p.stderr)
+        return (p.stderr if code else p.stdout).strip()
+
+    demo = plain("new", "--", sys.executable, agent)
+    assert demo in plain("ls")
+    ref = plain("send", demo, "hello")
+    assert ref in plain("wait", ref)
+    assert "echo hello" in plain("read", ref)
+    assert plain("stop", demo, "--close") == "offline"
+    assert "offline" in plain("send", demo, "--select", "1", "allow_once", code=1)
+    assert "limit" in plain("read", demo, "--limit", "1m", code=2)
 
 
 with tempfile.TemporaryDirectory() as tmp:

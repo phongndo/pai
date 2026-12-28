@@ -120,8 +120,23 @@ open_store :: proc() {
 		insert into events(id,turn,kind,detail)
 			select id,turn,'uncertain','daemon restarted' from turns where status in ('running','cancelling');
 		update turns set status='uncertain', reason='daemon restarted' where status in ('running','cancelling');
+		insert into events(id,turn,kind,detail)
+			select id,'',case when native='' then 'failed' else 'offline' end,'daemon restarted'
+			from sessions where status not in ('offline','failed');
 		update sessions set status=case when native='' then 'failed' else 'offline' end,
 			commands='[]', error='daemon restarted' where status not in ('offline','failed');
+		-- Repair handoffs interrupted before session/new, including older databases.
+		insert into events(id,turn,kind,detail)
+			select t.id,t.turn,'failed',s.error from turns t join sessions s using(id)
+			where s.status='failed' and t.status='queued';
+		update turns set status='failed',reason=(select error from sessions s where s.id=turns.id)
+			where status='queued' and id in (select id from sessions where status='failed');
+		create temp trigger failed_start after update of status on sessions when new.status='failed'
+			begin
+				insert into events(id,turn,kind,detail)
+					select id,turn,'failed',new.error from turns where id=new.id and status='queued';
+				update turns set status='failed',reason=new.error where id=new.id and status='queued';
+			end;
 		-- Install this guard after recovery so previous versions' live status
 		-- values are accepted on upgrade. Older binaries can still reopen the file.
 		create temp trigger session_edge before update of status,native on sessions

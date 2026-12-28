@@ -115,6 +115,7 @@ parse :: proc(args: []string) -> (r: Request) {
 				n := 0
 				for n < len(buf) {
 					k := p.read(0, raw_data(buf[n:]), c.size_t(len(buf[n:])))
+					if k < 0 && p.errno() == .EINTR {continue}
 					if k < 0 {die("stdin read failed")}
 					if k == 0 {break}
 					n += int(k)
@@ -131,7 +132,9 @@ parse :: proc(args: []string) -> (r: Request) {
 			}
 		case "wait":
 			if flag == "--timeout" {
-				r.timeout = num(take(&a))
+				value := take(&a)
+				if !valid_turn(value) {die("timeout must be a decimal number of seconds")}
+				r.timeout = num(value)
 				if r.timeout < 1 || r.timeout > 86400 {die("timeout must be 1..86400 seconds")}
 			} else {
 				if !valid_ref(flag) {die("invalid wait reference")}
@@ -139,7 +142,9 @@ parse :: proc(args: []string) -> (r: Request) {
 			}
 		case "read":
 			if flag == "--limit" {
-				r.limit = num(take(&a))
+				value := take(&a)
+				if !valid_turn(value) {die("limit must be a decimal number")}
+				r.limit = num(value)
 				if r.limit < 1 || r.limit > 20 {die("limit must be 1..20")}
 			} else if r.mode == "" &&
 			   (flag == "--commands" ||

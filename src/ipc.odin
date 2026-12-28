@@ -28,7 +28,8 @@ str :: proc(v: Val) -> string {return v.(string) or_else ""}
 obj :: proc(v: Val) -> Obj {return v.(Obj) or_else nil}
 arr :: proc(v: Val) -> Arr {return v.(Arr) or_else nil}
 num :: proc(s: string) -> int {
-	n, _ := strconv.parse_int(s, 10)
+	n, ok := strconv.parse_int(s, 10)
+	if !ok {return 0}
 	return n
 }
 dec :: proc(n: int) -> string {return fmt.tprint(n)}
@@ -134,6 +135,7 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	fd := start(exe)
 	for len(wire) > 0 {
 		n := p.write(fd, raw_data(wire), c.size_t(len(wire)))
+		if n < 0 && p.errno() == .EINTR {continue}
 		if n <= 0 {die("IPC write failed, verify with ls and read before retrying", 1)}
 		wire = wire[n:]
 	}
@@ -141,6 +143,7 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	buf: [16384]byte
 	for {
 		n := p.read(fd, &buf[0], len(buf))
+		if n < 0 && p.errno() == .EINTR {continue}
 		if n <= 0 {break}
 		append(&out, ..buf[:n])
 		if out[len(out) - 1] == '\n' {break}

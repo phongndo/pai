@@ -29,7 +29,7 @@ Reading :: struct {
 	deadline: int,
 }
 Starting :: struct {
-	sid: string,
+	sid, ref: string,
 }
 Waiting :: struct {
 	refs:     [dynamic]string,
@@ -55,6 +55,9 @@ Opening :: struct {
 	deadline: int,
 	can_load: bool,
 }
+Awaiting_Commands :: struct {
+	deadline: int,
+}
 Idle :: struct {}
 Running :: struct {
 	turn:   int,
@@ -72,6 +75,7 @@ Agent :: struct {
 	state:       union {
 		Initializing,
 		Opening,
+		Awaiting_Commands,
 		Idle,
 		Running,
 		Cancelling,
@@ -97,7 +101,7 @@ active :: proc(x: ^Agent) -> ^Running {
 		return &s
 	case Cancelling:
 		return &s.work
-	case Initializing, Opening, Idle, nil:
+	case Initializing, Opening, Awaiting_Commands, Idle, nil:
 		return nil
 	}
 	unreachable()
@@ -137,6 +141,8 @@ deadline :: proc(peer: Peer) -> int {
 			return s.deadline
 		case Cancelling:
 			return s.deadline
+		case Awaiting_Commands:
+			return s.deadline
 		case Idle, Running:
 			return 0
 		case nil:
@@ -171,6 +177,7 @@ release_wait :: proc(c: ^Client) {
 	switch s in c.state {
 	case Starting:
 		delete(s.sid, heap)
+		delete(s.ref, heap)
 	case Waiting:
 		for ref in s.refs {delete(ref, heap)}
 		delete(s.refs)
@@ -441,6 +448,12 @@ serve :: proc() {
 				if c, ok := peer.(^Client); ok {
 					if _, waiting := c.state.(Waiting); waiting {
 						fail(c, "wait timed out", 4)
+						continue
+					}
+				}
+				if x, ok := peer.(^Agent); ok {
+					if _, waiting := x.state.(Awaiting_Commands); waiting {
+						disconnect(x, "no command list after reload, queued commands retained")
 						continue
 					}
 				}

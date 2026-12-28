@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 
 mode = sys.argv[1] if len(sys.argv) > 1 else ""
 session = "native-" + os.environ["PAI_SESSION"]
@@ -50,6 +51,10 @@ for line in sys.stdin:
             emit(id=rid, result={"sessionId": "other"} if mode == "swapped" else {})
         else:
             emit(id=rid, result={"sessionId": session})
+        if op == "session/load" and mode == "silent":
+            continue
+        if op == "session/load":
+            time.sleep(.035)
         update("available_commands_update", availableCommands=[{"name": "echo", "description": "Echo"}])
     elif op == "session/prompt":
         assert active is None and params["sessionId"] == session
@@ -65,14 +70,14 @@ for line in sys.stdin:
             continue
         if text == "wrong-id":
             emit(id=rid + 1, result={"stopReason": "end_turn"})
-        elif text == "large":
-            for _ in range(6):
+        elif text in ("large", "oversized"):
+            for _ in range(9 if text == "oversized" else 6):
                 chunk("x" * 131072)
             finish()
         elif text == "fail":
             emit(id=rid, error={"code": -32001, "message": "mock failure"})
             active = None
-        elif text in ("permission", "duplicate"):
+        elif text in ("permission", "duplicate", "multiple"):
             pending = True
             params = {
                 "sessionId": session,
@@ -81,6 +86,8 @@ for line in sys.stdin:
                             for kind in ("allow_once", "reject_once", "allow_always")]
             }
             emit(id="approval", method="session/request_permission", params=params)
+            if text == "multiple":
+                emit(id="second", method="session/request_permission", params=params)
             if text == "duplicate":
                 emit(id="approval", method="session/request_permission", params=params)
         elif text == "delegate":
@@ -107,7 +114,9 @@ for line in sys.stdin:
     elif rid == 100:
         assert m["error"]["code"] == -32601
         finish("client refused")
-    elif rid == "approval":
+    elif rid == "approval" and text == "multiple":
+        assert m["result"]["outcome"]["optionId"] == "reject_once"
+    elif rid in ("approval", "second"):
         assert pending
         pending = False
         outcome = m["result"]["outcome"]

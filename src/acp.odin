@@ -11,10 +11,23 @@ request :: proc(x: ^Agent, method: string, params: Obj) {
 	)
 }
 
-advertised :: proc(text, commands: string) -> bool {
-	if !strings.has_prefix(text, "/") {return true}
+command_name :: proc(text: string) -> string {
+	if !strings.has_prefix(text, "/") {return ""}
 	name := text[1:]
 	if end := strings.index_any(name, " \t\n\r"); end >= 0 {name = name[:end]}
+	// An absolute path with more than one component is ordinary prose.
+	if strings.contains(name, "/") {return ""}
+	return name
+}
+
+awaiting_commands :: proc(x: ^Agent) -> bool {
+	_, waiting := x.state.(Awaiting_Commands)
+	return waiting
+}
+
+advertised :: proc(text, commands: string) -> bool {
+	name := command_name(text)
+	if name == "" {return true}
 	for v in arr(decode(commands)) {
 		if str(obj(v)["name"]) == name {return true}
 	}
@@ -32,6 +45,12 @@ commit_mailbox :: proc(x: ^Agent) {
 			x.sid,
 		)
 		if t == nil {query("commit"); return}
+		// During a reload, an absent command list differs from an empty one.
+		if t["commands"] == "" && command_name(t["prompt"]) != "" {
+			x.state = Awaiting_Commands{ms() + 3000}
+			query("commit")
+			return
+		}
 		if !advertised(t["prompt"], t["commands"]) {
 			query(
 				"update turns set status='failed',reason='command no longer available' where turn=?",
@@ -140,7 +159,7 @@ inbound :: proc(x: ^Agent, method: string, id: Val, params: Obj) {
 
 select_option :: proc(c: ^Client, x: ^Agent, r: Choice) {
 	if x == nil {
-		fail(c, "only an operator can answer a live permission request")
+		fail(c, "no live permission on an offline session")
 		return
 	}
 	work, running := x.state.(Running)
@@ -170,7 +189,14 @@ update :: proc(x: ^Agent, params: Obj) {
 	if kind == "available_commands_update" {
 		commands := encode(arr(u["availableCommands"]))
 		if len(commands) > 65536 {commands = "[]"}
+		query("begin")
 		query("update sessions set commands=? where id=?", commands, x.sid)
+		if awaiting_commands(x) {
+			x.state = Idle{}
+			commit_mailbox(x)
+		} else {
+			query("commit")
+		}
 		return
 	}
 	// ACP load replays the transcript before responding. Only live output belongs
@@ -218,7 +244,7 @@ receive :: proc(x: ^Agent, m: Obj) {
 		}
 		return
 	}
-	if _, idle := x.state.(Idle); idle {return}
+	if _, idle := x.state.(Idle); idle || awaiting_commands(x) {return}
 	id, valid := m["id"].(i64)
 	if !valid || id != i64(x.rpc) {
 		disconnect(x, "unexpected ACP response id")
@@ -306,7 +332,7 @@ receive :: proc(x: ^Agent, m: Obj) {
 		query("begin")
 		finish(x, active(x), status, why)
 		commit_mailbox(x)
-	case Idle, nil:
+	case Idle, Awaiting_Commands, nil:
 		unreachable()
 	}
 }
