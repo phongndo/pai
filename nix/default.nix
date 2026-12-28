@@ -1,4 +1,4 @@
-nixpkgs:
+{ nixpkgs, intel, ... }:
 let
   each =
     f:
@@ -7,7 +7,7 @@ let
       "x86_64-darwin"
       "x86_64-linux"
       "aarch64-linux"
-    ] (system: f nixpkgs.legacyPackages.${system});
+    ] (system: f (if system == "x86_64-darwin" then intel else nixpkgs).legacyPackages.${system});
 
   package = pkgs: pkgs.callPackage ./package.nix { };
 in
