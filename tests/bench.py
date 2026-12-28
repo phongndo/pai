@@ -58,6 +58,30 @@ def rss():
     return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True))
 
 
+def burst():
+    worker = cli("new", "--", sys.executable, peer)["id"]
+    ref = raw("send", agent, "quick")["ref"]
+    raw("wait", ref)
+    measure("Peer read, idle", lambda: raw("read", ref))
+    samples, durations = [], []
+    for _ in range(5):
+        start = perf_counter_ns()
+        active = raw("send", worker, "burst")["ref"]
+        with submit(cmd="wait", args=[active]) as wait:
+            import select
+            while not select.select([wait], [], [], 0)[0]:
+                t = perf_counter_ns()
+                assert raw("read", ref)["turns"][0]["status"] == "done"
+                samples.append((perf_counter_ns()-t)/1e6)
+            assert wait.makefile("rb").readline().startswith(b"0")
+        durations.append((perf_counter_ns()-start)/1e6)
+        assert raw("read", active)["turns"][0]["result"] == "burst done"
+    print(f"4001 tool events median={median(durations):.3f} ms")
+    print(f"Peer read under load n={len(samples)} median={median(samples):.3f} ms "
+          f"p95={sorted(samples)[int(len(samples)*.95)]:.3f} ms")
+    cli("stop", worker, "--close")
+
+
 def stalled():
     other = cli("new", "--", sys.executable, peer)["id"]
     hold = raw("send", other, "hold")["ref"]
@@ -93,6 +117,7 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket send + wait + read", lambda: turn(raw))
         measure("CLI send + wait + read", lambda: turn(cli), 40)
         stalled()
+        burst()
         measure("Read oldest turn by ID", lambda: raw("read", agent + ":1"))
         print("Warm daemon RSS", rss(), "KiB")
         if scale:

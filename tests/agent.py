@@ -2,12 +2,16 @@
 import json
 import os
 import sys
+import signal
+from pathlib import Path
 import time
 
 mode = sys.argv[1] if len(sys.argv) > 1 else ""
 session = "native-" + os.environ["PAI_SESSION"]
 active = None
 pending = False
+if mode == "stuck":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 def emit(**fields):
@@ -90,6 +94,11 @@ for line in sys.stdin:
                 emit(id="second", method="session/request_permission", params=params)
             if text == "duplicate":
                 emit(id="approval", method="session/request_permission", params=params)
+        elif text == "burst":
+            update("tool_call", toolCallId="tool1", status="in_progress", title="start")
+            for i in range(4000):
+                update("tool_call_update", toolCallId="tool1", status="in_progress", title=str(i))
+            finish("burst done")
         elif text == "delegate":
             import subprocess
             pai = os.environ["TEST_PAI"]
@@ -124,3 +133,10 @@ for line in sys.stdin:
             finish(outcome["optionId"])
     else:
         raise AssertionError(m)
+
+if mode in ("save", "stuck"):
+    Path(session + ".closing").touch()
+    if mode == "stuck":
+        time.sleep(30)
+    time.sleep(.035)
+    Path(session + ".saved").touch()

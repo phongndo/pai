@@ -146,7 +146,7 @@ wake :: proc(c: ^Client, immediate := false) {
 				return
 			}
 		}
-	case Reading, Writing, nil:
+	case Reading, Releasing, Writing, nil:
 	}
 }
 
@@ -300,8 +300,9 @@ stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 			fail(c, "close requires an idle agent")
 			return
 		}
-		disconnect(x, "released")
-		reply(c, Row{"status" = "offline"})
+		offline(x, "released")
+		c.state = Releasing{x.pid}
+		retire(x, true)
 		return
 	}
 	if r.turn != "" {
@@ -395,6 +396,7 @@ handle :: proc(c: ^Client, r: Request) {
 				   "" {fail(c, "only an operator can answer a live permission request"); return}
 				select_option(c, x, m)
 			case Resume:
+				if closing(r.id) {fail(c, "session is still closing"); return}
 				if x != nil ||
 				   s["status"] != "offline" ||
 				   s["native"] == "" ||

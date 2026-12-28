@@ -351,6 +351,32 @@ def run():
     call("stop", a, "--close")
     print("negotiation, failure, crash recovery and replay checks passed")
 
+    burst = send(new(), "burst")
+    wait(burst)
+    assert read(burst)["result"] == "burst done"
+    with sqlite3.connect(state / "pai.db") as db:
+        events = db.execute("select kind,detail from events where turn=? order by seq",
+                            (burst.split(":")[1],)).fetchall()
+        assert len(events) == 4004 and events[2][0] == "tool_call"
+        assert events[-2] == ("tool_call_update", "tool1 in_progress 3999")
+        assert events[-1][0] == "done"
+
+    saved = new("save")
+    call("stop", saved, "--close")
+    assert (project / f"native-{saved}.saved").exists()
+    stuck = new("stuck")
+    with ThreadPoolExecutor(1) as pool:
+        closing = pool.submit(call, "stop", stuck, "--close")
+        for _ in range(150):
+            if (project / f"native-{stuck}.closing").exists():
+                break
+            time.sleep(.01)
+        assert "closing" in call("send", stuck, "--resume", code=1)["error"]
+        wait(send(new(), "continue"))
+        assert not closing.done()
+        assert closing.result()["status"] == "offline"
+    assert not (project / f"native-{stuck}.saved").exists()
+
     def plain(*args, code=0):
         p = subprocess.run([pai, *args], cwd=project, env=env, text=True,
                            capture_output=True, timeout=10)
@@ -365,6 +391,19 @@ def run():
     assert plain("stop", demo, "--close") == "offline"
     assert "offline" in plain("send", demo, "--select", "1", "allow_once", code=1)
     assert "limit" in plain("read", demo, "--limit", "1m", code=2)
+    closing = new("save")
+    outstanding = send(closing, "hold")
+    pid = int((state / "daemon.lock").read_text())
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(300):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(.01)
+    assert (project / f"native-{closing}.saved").exists()
+    assert wait(outstanding, 5)["status"] == "uncertain"
+    print("event batches, graceful release, escalation and daemon shutdown passed")
 
 
 with tempfile.TemporaryDirectory() as tmp:

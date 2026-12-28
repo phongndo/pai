@@ -43,6 +43,7 @@ Client :: struct {
 	state:    union {
 		Reading,
 		Starting,
+		Releasing,
 		Waiting,
 		Writing,
 	},
@@ -124,7 +125,7 @@ deadline :: proc(peer: Peer) -> int {
 		switch s in x.state {
 		case Reading:
 			return s.deadline
-		case Starting:
+		case Starting, Releasing:
 			return 0 // The adapter owns the setup deadline.
 		case Waiting:
 			return s.deadline
@@ -181,21 +182,17 @@ release_wait :: proc(c: ^Client) {
 	case Waiting:
 		for ref in s.refs {delete(ref, heap)}
 		delete(s.refs)
-	case Reading, Writing, nil:
+	case Reading, Releasing, Writing, nil:
 	}
 }
 
 drop :: proc(peer: Peer) {
 	io := stream(peer)
-	p.close(io.fd)
+	if io.fd >= 0 {p.close(io.fd)}
 	delete(io.input)
 	delete(io.output)
 	switch x in peer {
 	case ^Agent:
-		// Each adapter leads its own process group.
-		p.kill(-x.pid, .SIGKILL)
-		p.kill(x.pid, .SIGKILL)
-		for p.waitpid(x.pid, nil, {}) < 0 && p.errno() == .EINTR {}
 		delete(x.sid, heap)
 		delete(x.native, heap)
 		free(x, heap)
@@ -230,7 +227,7 @@ disconnect :: proc(peer: Peer, why: string) {
 	switch x in peer {
 	case ^Agent:
 		offline(x, why)
-		x.state = nil
+		retire(x, false)
 	case ^Client:
 		release_wait(x)
 		x.state = nil
@@ -255,6 +252,7 @@ launch :: proc(s: Row, environment: []string) -> ^Agent {
 	if pid == 0 {
 		p.setpgid(0, 0)
 		p.signal(.SIGPIPE, auto_cast p.SIG_DFL)
+		p.signal(.SIGTERM, auto_cast p.SIG_DFL)
 		p.close(fds[0])
 		if p.chdir(cwd) != .OK || p.dup2(fds[1], 0) < 0 || p.dup2(fds[1], 1) < 0 {p._exit(126)}
 		p.close(fds[1])
@@ -320,12 +318,17 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 	start := len(io.input)
 	append(&io.input, ..buf[:n])
 	consumed := 0
+	batch := false
 	for b, i in io.input[start:] {
 		if b != '\n' {continue}
 		end := start + i
 		line := string(io.input[consumed:end])
 		consumed = end + 1
-		if len(line) > MAX_FRAME {disconnect(peer, "oversized frame"); return}
+		if len(line) > MAX_FRAME {
+			if batch {query("commit")}
+			disconnect(peer, "oversized frame")
+			return
+		}
 		switch x in peer {
 		case ^Client:
 			r: Request
@@ -338,12 +341,17 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 			io.input = nil
 			return
 		case ^Agent:
-			if len(line) > 0 {receive(x, obj(decode(line)))}
+			if len(line) == 0 {continue}
+			m := obj(decode(line))
+			if tool_progress(x, m, &batch) {continue}
+			if batch {query("commit"); batch = false}
+			receive(x, m)
 			if x.state == nil {return}
 			if len(io.output) - io.sent >
 			   MAX_FRAME {disconnect(x, "ACP write backlog exceeded"); return}
 		}
 	}
+	if batch {query("commit")}
 	if consumed > 0 {
 		copy(io.input[:], io.input[consumed:])
 		resize(&io.input, len(io.input) - consumed)
@@ -397,18 +405,30 @@ serve :: proc() {
 	// until storage is ready and crash recovery is committed.
 	open_store()
 	start_tick = time.tick_now()
+	if p.pipe(&termination) != .OK {return}
+	for fd in termination {configure(fd)}
+	p.signal(.SIGTERM, terminate)
+	children.allocator = heap
 	peers = make([dynamic]Peer, 0, 16, heap)
 	fds := make([dynamic]p.pollfd, 0, 17, heap)
 	for {
 		// Compact live peers and rebuild poll slots together. A reply may
 		// release a waiter but cannot add a peer during this pass.
-		resize(&fds, len(peers) + 1)
+		resize(&fds, len(peers) + 2)
+		fds[1] = {
+			fd     = termination[0],
+			events = {.IN},
+		}
 		fds[0] = {
 			fd     = listener,
 			events = {.IN},
 		}
 		delay := -1
 		now := ms()
+		if len(children) > 0 {
+			reap(now)
+			if len(children) > 0 {delay = 10}
+		}
 		live := 0
 		for live < len(peers) {
 			peer := peers[live]
@@ -423,17 +443,17 @@ serve :: proc() {
 			}
 			live += 1
 			io := stream(peer)
-			fds[live] = {
+			fds[live + 1] = {
 				fd     = io.fd,
 				events = {.IN},
 			}
-			if len(io.output) > 0 {fds[live].events += {.OUT}}
+			if len(io.output) > 0 {fds[live + 1].events += {.OUT}}
 			if at > 0 {
 				left := max(0, at - now)
 				if delay < 0 || left < delay {delay = left}
 			}
 		}
-		resize(&fds, live + 1)
+		resize(&fds, live + 2)
 		dirty = nil
 		free_all(context.temp_allocator)
 		if p.poll(raw_data(fds[:]), p.nfds_t(len(fds)), c.int(delay)) < 0 {
@@ -441,7 +461,12 @@ serve :: proc() {
 			return
 		}
 		now = ms()
-		for f, i in fds[1:] {
+		if .IN in fds[1].revents {
+			p.close(listener)
+			shutdown()
+			return
+		}
+		for f, i in fds[2:] {
 			peer := peers[i]
 			if f.revents != {} && deadline(peer) >= 0 {io_ready(peer, f.revents)}
 			if at := deadline(peer); at > 0 && now >= at {
