@@ -15,12 +15,32 @@ pai = str(Path(sys.argv[1]).resolve())
 agent = str(Path(__file__).with_name("agent.py").resolve())
 
 
+schema = json.loads(subprocess.check_output([pai, "--schema"]))
+validator = None
+try:
+    from jsonschema import Draft202012Validator
+except ImportError:
+    if os.environ.get("PAI_VALIDATE_SCHEMA"):
+        raise
+else:
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    for invalid in ({"version": "x"}, {"schema_version": 1}, {"schema_version": 1, "error": "bad"},
+                    {"schema_version": 1, "sessions": [{"id": "missing status"}]},
+                    {"schema_version": 1, "events": [{"seq": 1}]},
+                    {"schema_version": 2, "status": "accepted"}):
+        assert not validator.is_valid(invalid)
+    print("JSON Schema v1 validation enabled")
+
+
 def call(*args, code=0, cwd=None, sender="", stdin=None):
     p = subprocess.run([pai, "--json", *args], env={**env, "PAI_SESSION": sender},
                        cwd=cwd or project, capture_output=True, timeout=12, text=True, input=stdin)
     assert p.returncode == code, (args[:2], p.returncode, p.stdout[:500], p.stderr[:500])
     response = json.loads(p.stdout)
     assert response["schema_version"] == 1, args[:2]
+    if validator:
+        validator.validate(response)
     if code not in (0, 6):
         err = response["error"]
         assert err["code"] and err["message"] and type(err["retryable"]) is bool

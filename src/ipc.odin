@@ -165,7 +165,7 @@ call_daemon :: proc(r: Request) -> (int, string) {
 		   '\n' {die("daemon disconnected, verify with ls and read before retrying", 1, lost)}
 	code := int(out[0] - '0')
 	payload := string(out[1:len(out) - 1])
-	if code != 0 && str(obj(decode(payload))["error"]) != "" {
+	if code != 0 && (obj(decode(payload))["schema_version"].(i64) or_else 0) != 1 {
 		die("older Pai daemon, finish its work and restart it", 1, .daemon_incompatible)
 	}
 	return code, payload

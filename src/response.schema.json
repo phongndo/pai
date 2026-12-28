@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pai:response:1",
+  "title": "Pai CLI response v1",
+  "description": "One JSON object per invocation. Consumers must accept additional properties.",
+  "type": "object",
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "version": {"type": "string"},
+    "error": {"$ref": "#/$defs/error"},
+    "id": {"type": "string"},
+    "status": {"type": "string"},
+    "ticket": {"$ref": "#/$defs/seq"},
+    "ref": {"type": "string"},
+    "result": {"type": "string"},
+    "native": {"type": "string"},
+    "driver": {"$ref": "#/$defs/driver"},
+    "model": {"type": "string"},
+    "effort": {"type": "string"},
+    "queued": {"type": ["string","integer"]},
+    "active_ref": {"type": "string"},
+    "refs": {"type": "array","items": {"$ref": "#/$defs/ref"},"maxItems": 256},
+    "truncated": {"type": "boolean"},
+    "cursor": {"$ref": "#/$defs/seq"},
+    "sessions": {"type": "array","items": {"$ref": "#/$defs/session"}},
+    "turns": {"type": "array","items": {"$ref": "#/$defs/turn"},"maxItems": 20},
+    "events": {"type": "array","items": {"$ref": "#/$defs/event"},"maxItems": 50},
+    "harnesses": {"type": "array","items": {"type": "object","required": ["name","installed","argv","driver"]}},
+    "workers": {"type": "array","items": {"type": "object","required": ["id","status","installed","negotiated","auth","driver"]}},
+    "limits": {"type": "object","required": ["workers","queue","total_queue","idle_seconds"]},
+    "context": {"type": ["object","null"],"required": ["tokens","window"],"properties": {
+      "tokens": {"type": ["integer","null"],"minimum": 0},"window": {"type": "integer","minimum": 1}
+    }},
+    "options": {"type": "array"},
+    "commands": {"oneOf": [{"type": "array"}, {"enum": ["unknown","pending","supported","unsupported"]}]},
+    "question_mode": {"enum": ["single_choice","unsupported"]},
+    "questions": {"type": "array","minItems": 1,"items": {"type": "object","required": ["id","question","choices"]}},
+    "permission": {"type": "object","required": ["title","choices"]},
+    "targets": {"type": "array","items": {"type": "object","required": ["path","status"]}}
+  },
+  "dependentRequired": {
+    "turns": ["id","status","active_ref","queued","driver"],
+    "refs": ["id","active_ref","queued","truncated"],
+    "workers": ["limits","live","closing","queued","limits_valid","dormant_here"],
+    "context": ["id","turn","seq","at"],
+    "source": ["workspace","objective","decisions","artifacts","open","result","request","truncated"],
+    "availability": ["id","commands","status"],
+    "resume": ["driver","id","live","cancel","steer","compact","question_mode","context_usage","permissions"],
+    "permission": ["id","ticket","ref","status"],
+    "targets": ["skill","dry_run"]
+  },
+  "anyOf": [
+    {"required": ["error"]}, {"required": ["version"]}, {"required": ["script","shell"]},
+    {"required": ["sessions"]}, {"required": ["harnesses"]}, {"required": ["targets"]},
+    {"required": ["status"]}, {"required": ["id","refs"]}, {"required": ["events"]},
+    {"required": ["context"]}, {"required": ["source"]}
+  ],
+  "$defs": {
+    "seq": {"type": "string","pattern": "^[1-9][0-9]*$"},
+    "ref": {"type": "string","pattern": "^[^:]+:[1-9][0-9]*$"},
+    "driver": {"enum": ["acp","codex","claude","pi"]},
+    "error": {
+      "type": "object","required": ["code","message","retryable"],
+      "properties": {"code": {"type": "string","minLength": 1},"message": {"type": "string"},"retryable": {"type": "boolean"}}
+    },
+    "session": {
+      "type": "object","required": ["id","driver","parent","program","status","active_ref","queued","latest","can_load"],
+      "properties": {"id": {"type": "string"},"status": {"type": "string"},"driver": {"$ref": "#/$defs/driver"},
+        "active_ref": {"type": "string"},"queued": {"type": "string","pattern": "^[0-9]+$"},"error": {"$ref": "#/$defs/error"}}
+    },
+    "turn": {
+      "type": "object","required": ["ref","sender","kind","status","reason","prompt","result","truncated","prompt_truncated","result_truncated","pruned"],
+      "properties": {
+        "ref": {"$ref": "#/$defs/ref"},"sender": {"type": "string"},"kind": {"enum": ["prompt","compact"]},
+        "status": {"enum": ["queued","running","cancelling","done","cancelled","incomplete","failed","uncertain"]},
+        "prompt": {"type": "string"},"result": {"type": "string"},"reason": {"type": "string"},
+        "truncated": {"type": "boolean"},"prompt_truncated": {"type": "boolean"},
+        "result_truncated": {"type": "boolean"},"pruned": {"type": "boolean"},"error": {"$ref": "#/$defs/error"}
+      }
+    },
+    "event": {
+      "type": "object","required": ["seq","turn","type","kind","detail","at","data"],
+      "properties": {"seq": {"$ref": "#/$defs/seq"},"turn": {"type": "string"},"kind": {"type": "string"},
+        "type": {"type": "string"},"detail": {"type": "string"},"at": {"type": "string"},"data": {"type": "object"}}
+    }
+  }
+}

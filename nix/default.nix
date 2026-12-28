@@ -25,6 +25,7 @@ let
         )
       );
 
+  testPython = pkgs: pkgs.python3.withPackages (p: [ p.jsonschema ]);
   package = pkgs: pkgs.callPackage ./package.nix { };
 in
 {
@@ -38,13 +39,13 @@ in
       pkgs.runCommand "pai-tests"
         {
           nativeBuildInputs = [
-            pkgs.python3
+            (testPython pkgs)
             pkgs.zsh
           ];
         }
         ''
           export HOME=$TMPDIR
-          python3 ${../tests}/test.py ${package pkgs}/bin/pai
+          PAI_VALIDATE_SCHEMA=1 python3 ${../tests}/test.py ${package pkgs}/bin/pai
           touch $out
         '';
   });
@@ -54,7 +55,7 @@ in
         odin
         ols
         sqlite
-        python3
+        (testPython pkgs)
         zsh
         nixfmt
       ];

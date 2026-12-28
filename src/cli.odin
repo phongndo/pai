@@ -30,6 +30,7 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   ls --harnesses [--installed]      show known launch commands
   install skill [TARGET ...] [--list | --dry-run]   set up the Pai skill
   uninstall skill [TARGET ...] [--dry-run]         undo setup
+  --schema                         print the JSON response schema
   --shell zsh                      print the optional shell integration
 Direct drivers support codex, claude and pi. Use ls --harnesses for ACP commands.
 Use --json before the command. For --packet or --from, optionally supply
@@ -380,6 +381,8 @@ cli :: proc(argv: []string) {
 		} else {fmt.println(HELP)}
 		return
 	}
+	if len(args) == 1 &&
+	   args[0] == "--schema" {fmt.print(#load("response.schema.json", string)); return}
 	if args[0] == "--version" {
 		fmt.println(VERSION_JSON)
 		return

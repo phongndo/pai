@@ -248,6 +248,6 @@ capabilities :: proc(s: Row) -> Obj {
 		"steer" = "supported" if live && s["driver"] == "codex" else "unsupported",
 		"compact" = "supported" if live && (s["driver"] == "codex" || s["driver"] == "pi") else "unsupported",
 		"context_usage" = "reported" if one("select 1 from events where id=? and kind='context' limit 1", s["id"]) != nil else "unknown",
-		"questions" = "single_choice" if live && s["driver"] != "acp" else "unsupported",
+		"question_mode" = "single_choice" if live && s["driver"] != "acp" else "unsupported",
 	}
 }
