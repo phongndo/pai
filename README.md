@@ -79,7 +79,10 @@ visibility. The skill teaches the CLI. Keep the binary on PATH for the agent.
 
 Use an argument array with `--json` first. Capture stdout even for a nonzero exit.
 `pai --json --help` lists commands, usage and exit codes. A turn reference stays
-valid across processes and daemon restarts.
+valid across processes and daemon restarts. `pai --schema` prints the bundled
+[JSON Schema](src/response.schema.json) without starting the daemon. Each JSON
+reply includes `schema_version` (currently `1`). Accept extra properties within
+a version. Nix checks validate the integration suite against the same schema.
 
 ```python
 import json
@@ -90,7 +93,7 @@ def pai(*args, text=None):
                        capture_output=True)
     return p.returncode, json.loads(p.stdout)
 
-code, worker = pai("new", "codex", "--driver", "native")
+code, worker = pai("new", "codex", "--key", "reviewer-42", "--driver", "native")
 if code:
     raise SystemExit(worker["error"]["code"])
 code, receipt = pai("send", worker["id"], "--key", "review-42", "-",
@@ -107,8 +110,8 @@ else:
     print(ref, result["error"]["code"])
 ```
 
-Keep `ref` when a wait times out and wait again. A retry key is local to a
-session and sender. Persist the worker ID with the key when retrying a send.
+Keep `ref` when a wait times out and wait again. A turn retry key is local to a
+session and sender. A creation key is local to a workspace and sender. Persist the worker ID with the key when retrying a send.
 Use `stop ID --close` when finished with a live worker.
 
 For progress, call `pai --json wait ID --after 0 --timeout 60`. It returns 1–50
@@ -285,7 +288,29 @@ none with the current settings. `unknown` means there is no current evidence,
 for instance after disconnection. Command discovery can also be `pending`.
 The `resume` value survives disconnection and describes protocol support.
 A harness can still discard an empty session. Check `permissions`, `usage_events` and `fork` separately.
-Pai serializes prompts and does not steer a running turn.
+Ordinary prompts always use the FIFO queue. Explicit native controls are separate.
+
+| Operation | Where available | How to verify |
+| --- | --- | --- |
+| `pai send ID:TURN --steer TEXT` | Native Codex, after turn acknowledgement | Check `.steer` and the matching event. |
+| `pai send ID --key KEY --compact` | Idle native Codex and Pi | Check `.compact`. Wait on the returned reference. |
+| `pai read ID --context` | Codex token updates and Pi session statistics | Inspect `.context.tokens`, `.context.window` and sample `.turn` / `.at`. |
+| `pai send ID --answer TICKET 2,1` | Native single-choice questions | Check `.question_mode` and inspect the operator ticket. |
+
+Steering takes up to 4 KiB of plain text. Pai passes the acknowledged native
+turn ID as `expectedTurnId`. It refuses stale references, compaction turns and
+turns awaiting a ticket or previous steering acknowledgement. The receipt
+`steer_requested` identifies the request by `seq`. A later `steered`,
+`steer_failed` or `steer_uncertain` event carries that sequence in `detail`.
+A missing acknowledgement is also uncertain. Never replay it blindly.
+Pi's steering command cannot bind to an expected turn ID, so Pai leaves it disabled.
+
+Compaction is a distinct `kind=compact` turn. It can incur provider cost and
+discard context. Pai waits for native completion and omits the generated summary
+from its result. Compaction turns cannot seed context packets. `--context`
+returns the last reported estimate. The sample can lag completion. A null
+sample or token count means unavailable. Pai never infers remaining space
+from cumulative billing totals.
 
 `--config` shows the last reported settings and advertised values for the
 [ACP configuration selectors](https://agentclientprotocol.com/protocol/v1/session-config-options)
@@ -314,7 +339,7 @@ mailbox. A reference such as `ec2be681300d4a45:7` selects one turn in it.
 
 | Command | Result |
 | --- | --- |
-| `pai new [--parent ID] NAME [--model ID] [--effort LEVEL] [-- ARGS...]` | Wait for initialization and session creation, then print the Pai ID. |
+| `pai new [--key KEY] [--parent ID] NAME [--model ID] [--effort LEVEL] [-- ARGS...]` | Wait for initialization and session creation, then print the Pai ID. |
 | `pai send ID [--key KEY] TEXT` | Persist one turn and print its reference. Use `-` to read stdin or `-- TEXT` for a flag-like argument. |
 | `pai wait REF... [--result] [--timeout SECONDS]` | Block on up to 64 turns. Return the first completion or blocker. A bare ID selects the latest turn at registration. Add `--result` to fetch the answer in the same call. |
 | `pai read REF [--limit N]` | Read one exact turn or the latest 1–20 turns for a session, newest first. Default 1. |
@@ -324,10 +349,11 @@ mailbox. A reference such as `ec2be681300d4a45:7` selects one turn in it.
 Put `--json` before the command for one JSON object on stdout, including failures.
 Use `.id` from new, `.ref` from send, `.status` and `.reason` from wait,
 `.turns[0].result` from read and `.sessions[]` from ls. SQLite fields including
-`can_load` (0 or 1), sequence numbers and counts are strings. ACP payloads preserve
+`can_load` (0 or 1), sequence numbers and session queue counts are strings.
+Health and cleanup counters are JSON numbers. ACP payloads preserve
 their JSON types. The local socket protocol is internal.
 
-**Upgrading to 0.3.** The IPC version changed. Reload any Zsh integration
+**Upgrading to 0.4.** The IPC version changed. Reload any Zsh integration
 after restarting the daemon. Older sessions keep ACP as their driver.
 The 0.2 release changed the JSON error field from a string to an object.
 Finish active turns and release adapters before replacing an older daemon
@@ -336,12 +362,12 @@ execute requests through an older daemon. Startup migrates existing SQLite histo
 and receipts in place. Old tool summaries keep their text without invented fields.
 
 ```json
-{"error":{"code":"session_not_found","message":"unknown session in this directory","retryable":false}}
+{"schema_version":1,"error":{"code":"session_not_found","message":"unknown session in this directory","retryable":false}}
 ```
 
 Branch on [`error.code`](src/errors.odin). When available, `rpc_code` preserves
-the native numeric error. Only `wait_timeout` and `commands_pending` mark the same
-Pai operation safe to repeat. A failed turn keeps its cause in both `wait` and
+the native numeric error. `wait_timeout`, `commands_pending`, `queue_full` and
+`worker_limit` mark the same Pai operation safe to repeat after the condition changes. A failed turn keeps its cause in both `wait` and
 `.turns[].error` on `read`. A successful history read can contain failed turns.
 `delivery_uncertain` requires checking for side effects. `auth_required`,
 `quota_exceeded`, `rate_limited`, `model_unsupported` and `native_session_missing`
@@ -356,7 +382,7 @@ agent's text as a provider error.
 | 3 | Unknown or inapplicable target in this workspace. |
 | 4 | Wait timed out. The work continues. |
 | 5 | Failed, cancelled, incomplete or uncertain turn, or a blocked offline queue. |
-| 6 | A permission request needs attention. |
+| 6 | An operator must inspect a permission or question ticket. |
 
 ### Collaborate
 
@@ -371,6 +397,13 @@ can use `pai send ID ...` directly. The recipient can inspect the recorded sende
 with `pai --json read "$PAI_SESSION"`. A reply creates another turn. A child can
 simply finish its task and let the caller wait and read. Parent links grant no
 additional rights.
+
+For a durable signal without a model turn, use
+`pai send ID --key notice-42 --notify 'Tests passed. See report.txt'`. A
+notification is a session event, even while offline. Observe it with
+`wait ID --after SEQ` or `read ID --events`. Look for `kind=notification`, `detail`
+(up to 4 KiB) and `data.sender`. It never starts a harness or injects text
+into its context. Notification keys are separate from turn keys.
 
 `pai read ID --events` returns up to 50 summaries, newest first. Use a turn
 reference to narrow the view. Each event has a stable `type`, a specific
@@ -402,10 +435,20 @@ operator sees the native details under `.request.native` for direct drivers.
 Pai refuses persistent grants, plan mode transitions and unsupported dialogs.
 This controls requests the harness sends. It cannot intercept tools that the
 harness already permits. Pi RPC reports `native_policy`. Pi can run tools without
-a Pai ticket and extension dialogs are cancelled. Only use it in an environment
+a Pai ticket. Only untimed select dialogs are routed. Only use it in an environment
 with appropriate native permissions.
 
-On exit 6 inspect `.permission.title`, `.permission.choices`, `.ticket` and `.ref`.
+On exit 6 branch on `.status`. For `question`, only the operator gets
+`.questions` and `.request`. Each question has numbered choices. For example,
+`pai send ID --answer TICKET 2,1` selects the second option for question one
+and the first for question two. Supported requests include Codex
+`item/tool/requestUserInput`, Claude `AskUserQuestion` and Pi `select`.
+Pai accepts up to eight questions with up to 16 distinct labels each.
+Secret, multi-select, free-text and timed Pi requests are declined. Questions
+and answers stay out of Pai's event history. The model may repeat them.
+A question cannot approve a tool or be answered through `--select`.
+
+For `permission` inspect `.permission.title`, `.permission.choices`, `.ticket` and `.ref`.
 The request can belong to an earlier turn blocking your queue. The operator's
 wait also includes the raw live `.request` for inspecting scope. Agent callers
 with `PAI_SESSION` get the bounded choices. A withdrawn ticket becomes invalid.
@@ -434,6 +477,55 @@ Retry with the same session, sender, key and message to recover the original
 reference, even offline. This deduplicates submissions. It cannot guarantee
 exactly-once behavior inside an external tool.
 
+Use `pai new --key KEY ...` for creation, especially with `--from`. Keys
+are scoped to the physical workspace and sender. The recorded request covers
+the driver, resolved argv, parent, model, effort, source and handoff fields.
+Environment variables are excluded. A replay returns the same ID, current
+status and original handoff reference. It cannot relaunch a worker or enqueue
+another copy. A changed request returns `key_conflict`. Use a fresh key for
+a deliberate new attempt, including after setup failure.
+
+`pai ls` and session reads include `active_ref` and `queued`. A large backlog
+cannot hide the running turn. `pai read ID --queue` returns the first 256
+queued `refs` in order with a `truncated` marker. Exact turn selectors,
+including `read ID:TURN --events`, return `turn_not_found` for missing turns.
+
+### Limits and cleanup
+
+`pai ls --health` reports daemon-wide live and closing worker counts,
+queued turns, effective limits and their validity. Worker records and
+`dormant_here` are scoped to this workspace. Each record includes executable
+availability, whether setup succeeded, the last turn and last observed error.
+Codex account discovery requests no token refresh. `account_present` means
+an account was reported, without validating its credentials. Other values
+are `required`, `not_required` and `unknown`. Use `ls --harnesses --installed`
+to discover programs before opening any session.
+
+These defaults can be overridden in `$PAI_HOME/limits.json` (normally
+`~/.pai/limits.json`). The daemon reads the file at startup.
+
+```json
+{"workers":128,"queue":256,"total_queue":4096,"idle_seconds":0}
+```
+
+Limits count live or closing harness processes, queued turns per mailbox and
+queued turns across the daemon. Dormant sessions take no worker slot. The
+daemon checks retry keys before capacity and preserves accepted work. A full
+queue permits immediate dispatch on an idle session. An invalid file blocks
+new admissions until corrected and restarted. Workers must be 1–4096, queue
+limits 1–604800 and idle time 0–604800 seconds. Zero disables idle release.
+With a positive timeout only resumable workers that have completed a turn
+are released after an idle interval. Use `send ID --resume` to restore one.
+
+To retain the newest 20 settled turns, an operator can close a worker and
+run `pai stop ID --prune 20`. This irreversibly clears older prompt and
+result bodies, failure details and turn events, up to 64 turns per call.
+Repeat while `more` is true. Queued and uncertain work, session events,
+IDs, outcomes and retry receipts survive. Keyed turns retain a prompt digest
+for conflict detection. A pruned body has `pruned=true` and `wait --result`
+returns `history_pruned`. SQLite reuses freed pages. File size may stay the
+same. This does not erase native harness history.
+
 ### Branch a Codex thread
 
 `pai new codex --fork ID` asks native Codex to copy the **whole thread** into an
@@ -448,12 +540,11 @@ Use `--from` for a bounded handoff across harnesses.
 
 ```sh
 pai read "$turn" --packet --objective 'Check the finding' --artifacts 'src/store.odin'
-next=$(pai new --from "$turn" --objective 'Check the finding' --artifacts 'src/store.odin' opencode)
-pai wait "$next" && pai read "$next"
+pai --json new --key "check-$turn" --from "$turn" --objective 'Check the finding' --artifacts 'src/store.odin' opencode
 ```
 
 `--from` requires an explicit completed turn and already submits the first prompt.
-Use the `ref` in the JSON creation response when other senders may race.
+Pass `.ref` from the JSON creation response to `pai wait REF --result`.
 If the destination cannot start, its handoff turn fails with the setup error.
 The packet includes source reference, workspace, up to 1 KiB of request and 4 KiB
 of answer, a truncation flag, and optional `--objective`, `--decisions`,
@@ -483,9 +574,10 @@ a reviewed summary to `pai send ID -`. No hidden reasoning or provider state is 
   accumulated assistant text to 1 MiB. A v2 turn accepts up to 256 assistant
   message IDs. Setup buffers at most 64 metadata updates totaling 256 KiB.
   A session read clips each prompt to 12 KiB
-  and answer to 64 KiB with an ellipsis. Read a specific turn for its full stored
+  and answer to 64 KiB with an ellipsis. Inspect `prompt_truncated`,
+  `result_truncated` or `truncated`. Read a specific turn for its full stored
   exchange. Text is finalized at turn completion. Tool summaries are available earlier.
-  Active adapters have no idle expiry. To replace the daemon, finish work and close
+  Idle expiry is disabled by default. To replace the daemon, finish work and close
   adapters, verify the PID recorded in `daemon.lock`, then terminate that daemon.
   The next CLI call starts the new binary.
 
@@ -521,9 +613,10 @@ No requests run before recovery commits.
 | CLI connection | Reading → writing → closed, optionally waiting for startup, release, command discovery, events or a turn. A timeout ends the wait only. A disconnected caller cannot withdraw accepted work. |
 | ACP connection | Initializing → opening (new or resume) → idle → running → idle. Running may pass through cancelling. Setup includes model negotiation. Reload can pause at a queued command until discovery. A lost connection retires the adapter. Setup has 60 s in total. V2 allows 60 s after activity ends to reconcile insertion. Cancellation has 5 s. Only running and cancelling carry a turn and its answer. |
 | Session | Starting → ready or failed. A ready session can go offline. Only an explicit resume of a loadable native ID can move it back to starting. Failed reloads leave the original ID offline. Active status comes from the turn and outstanding tickets. |
-| Submission | A prompt, a ticket choice or a resume. Only a prompt can carry a retry key. A matching receipt returns the original turn ID, even after a crash. |
+| Submission | Creation, prompts, compactions and notifications accept retry keys. Matching receipts recover the original IDs after a crash. Steering, ticket replies and resume never replay automatically. |
+| Steering | One request at a time on an acknowledged Codex prompt. The matching native reply confirms or rejects it. A missing or mismatched acknowledgement leaves the request uncertain. |
 | Turn | Queued → running, withdrawn (cancelled) or failed on startup failure or command revocation. Running → cancelling or terminal. Both running and cancelling can finish as done, failed, incomplete, cancelled or uncertain. A cancellation request can race a normal completion. Terminal states have no outgoing edges. |
-| Permission | A live request gets one ticket. Only an offered one-time option can resolve it. Cancellation answers pending requests, and completion, transport loss or restart expires tickets. Duplicate live RPC IDs disconnect that adapter. |
+| Ticket | A live request gets one permission or question ticket. Only an offered one-time option can resolve a permission. Answers must match the ordered question list. Cancellation answers pending requests, and completion, transport loss or restart expires tickets. Duplicate live RPC IDs disconnect that adapter. |
 | Handoff | A specific completed turn → a bounded packet → a new mailbox's first queued turn. A native reload keeps the original mailbox. Replay chunks cannot enter a live answer during loading. |
 
 [SQLite](src/store.odin) enforces legal turn transitions and a unique active turn
@@ -539,9 +632,8 @@ bounded accept batches, reusable poll storage and cached statements with their
 bindings cleared after each query. Each poll
 batch uses temporary memory. Long-lived data owns its buffers. An event can
 wake [waiters](src/mailbox.odin) for its session without querying unrelated
-mailboxes. Polling still scans connected descriptors. There is no global cap
-on workers or queued turns. Memory, available file descriptors and storage
-still limit concurrency. SQLite commits share one writer. Adjacent tool
+mailboxes. Polling still scans connected descriptors. Worker and queue limits bound admission.
+Memory, available file descriptors and storage also limit concurrency. SQLite commits share one writer. Adjacent tool
 notifications from the same 16 KiB read share a transaction. A turn response or
 permission request ends the batch before the corresponding state transition.
 
@@ -556,10 +648,11 @@ nixfmt flake.nix nix/*.nix
 nix build
 nix flake check
 python3 tests/bench.py result/bin/pai
+python3 tests/scale.py result/bin/pai  # opt-in, 100 real mock processes
 ```
 
 A direct Odin build uses system SQLite 3.38+ with development files.
-The integration tests also use Python 3 and Zsh from the development shell. The Linux
+The integration tests use Python 3, jsonschema and Zsh from the development shell. The Linux
 package builds a smaller static archive from the pinned SQLite sources.
 The test suite runs actual subprocesses and IPC, including
 a nested agent invoking Pai, overlapping clients, permission races, lost sessions,
@@ -573,6 +666,14 @@ macOS binaries under Rosetta. Linux ARM64 was type-checked and the flake evaluat
 for all four systems. Native Linux ARM64 execution remains unverified.
 
 ### Live checks on macOS
+
+**0.4.0** opened Codex, Claude Code and Pi on Apple Silicon. Each rejected a
+reload of an empty session. With a temporary local endpoint returning
+deterministic model responses, all three installed CLIs completed two
+prompts and resumed the same ID. Codex acknowledged a steer. Codex and Pi
+both reported context usage and completed manual compaction. Pi rejected
+compaction of a too-small session. Structured questions were tested with
+protocol fixtures. These checks used no paid provider prompts.
 
 **Direct drivers in 0.3.0** were checked on Apple Silicon. Codex CLI 0.180.0
 completed a real prompt, a same-ID resume and a recall test. A separate
@@ -628,6 +729,36 @@ release and reload, and the second turn recalled the random marker. The full
 repository review took 8 min 56 s. A five-minute wait expired while the turn
 continued. Tool events resumed after a long quiet interval. Wait on the original
 turn until it completes or reports a blocker, then inspect its result.
+
+### Pai 0.4 measurements
+
+On 2026-12-28, `python3 tests/scale.py result/bin/pai` started 100 mock
+ACP processes, blocked a turn on each, and queued a second keyed message
+per mailbox. The test killed the daemon, checked the interrupted turns
+were uncertain, explicitly resumed every native ID, and checked exactly
+two dispatches per mailbox. No interrupted prompt was resubmitted.
+
+| Host | Open and queue | Crash, resume and verify |
+| --- | ---: | ---: |
+| Apple Silicon macOS | 0.43 s | 1.00 s |
+| x86-64 Linux | 1.28 s | 1.16 s |
+
+One Apple M4 Max comparison with `tests/bench.py --shell` used the package
+from `86a618b4` and Pai 0.4. Timings are medians in a running Zsh.
+
+| Metric | 0.3 | 0.4 |
+| --- | ---: | ---: |
+| Executable bytes | 649,792 | 715,936 |
+| Idle daemon RSS (KiB) | 3,760 | 3,936 |
+| Fresh executable `ls` (µs) | 1,878 | 1,987 |
+| Loaded function `ls` (µs) | 115 | 122 |
+| Local socket `ls` (µs) | 45 | 49 |
+
+With `--scale` the 0.4 median socket send, wait and read took 0.311 ms.
+It took 0.379 ms with 128 unrelated blocked waits and 0.619 ms with 512.
+The separate stalled-worker test measured 0.294 ms with 16 live, blocked
+workers and 0.289 ms with those mailboxes offline. The poll loop still scans
+connected clients. All measurements exclude provider latency.
 
 ### Pai 0.3 measurements
 

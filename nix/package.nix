@@ -42,13 +42,14 @@ stdenv.mkDerivation {
   # runtime reference to the compiler's standard library.
   # The Nix SDK omits the macOS SQLite stub. Use the pinned library's
   # symbol table at link time and Apple's system install name at runtime.
+  # Drop unused framework imports to keep Foundation off the CLI startup path.
   buildPhase =
     if stdenv.hostPlatform.isDarwin then
       ''
         cp ${lib.getLib sqlite}/lib/libsqlite3.dylib libsqlite3.dylib
         chmod u+w libsqlite3.dylib
         install_name_tool -id /usr/lib/libsqlite3.dylib libsqlite3.dylib
-        odin build . -vet -out:pai -o:size -source-code-locations:filename -extra-linker-flags:"-L$PWD -Wl,-x"
+        odin build . -vet -out:pai -o:size -source-code-locations:filename -extra-linker-flags:"-L$PWD -Wl,-x,-dead_strip_dylibs"
       ''
     else
       ''

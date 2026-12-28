@@ -373,7 +373,7 @@ cli :: proc(argv: []string) {
 							"3" = "unknown_target",
 							"4" = "timeout",
 							"5" = "turn_stopped",
-							"6" = "permission",
+							"6" = "operator_required",
 						},
 					},
 				),

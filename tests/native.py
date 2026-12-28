@@ -77,13 +77,19 @@ def codex():
             out(id=stop["id"], result={})
             out(method="turn/completed", params=dict(threadId=sid, turn=dict(id=turn, status="interrupted")))
             continue
-        if text in ("ask", "secret"):
+        if text in ("ask", "secret","cancel-question"):
             questions = [dict(id=str(n), header="choice", question="PRIVATE", isSecret=text == "secret",
                               options=[dict(label="Yes", description="a"), dict(label="No", description="b")])
                          for n in range(2)]
             out(method="item/tool/requestUserInput", id="q", params=dict(**ids, questions=questions, itemId="i", isBlocking=True))
-            expected = {} if text == "secret" else {"0": {"answers": ["No"]}, "1": {"answers": ["Yes"]}}
+            expected = {} if text != "ask" else {"0": {"answers": ["No"]}, "1": {"answers": ["Yes"]}}
             assert receive() == dict(id="q", result=dict(answers=expected))
+            if text == "cancel-question":
+                stop = receive()
+                assert stop["method"] == "turn/interrupt"
+                out(id=stop["id"], result={})
+                out(method="turn/completed", params=dict(threadId=sid, turn=dict(id=turn, status="interrupted")))
+                continue
         if text in ("steer", "reject-steer"):
             out(method="item/started", params=dict(**ids, item=dict(type="commandExecution", id="ready")))
             control = receive()

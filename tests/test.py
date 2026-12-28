@@ -28,7 +28,9 @@ else:
     for invalid in ({"version": "x"}, {"schema_version": 1}, {"schema_version": 1, "error": "bad"},
                     {"schema_version": 1, "sessions": [{"id": "missing status"}]},
                     {"schema_version": 1, "events": [{"seq": 1}]},
-                    {"schema_version": 2, "status": "accepted"}):
+                    {"schema_version": 1, "status": "accepted"},
+                    {"schema_version": 1, "status": "done", "ref": "bad"},
+                    {"schema_version": 2, "status": "accepted", "ref": "s:1"}):
         assert not validator.is_valid(invalid)
     print("JSON Schema v1 validation enabled")
 
@@ -462,7 +464,7 @@ def drivers():
         wrapper = path / name
         wrapper.write_text(f"#!{sys.executable}\n" + fixture)
         wrapper.chmod(0o700)
-    assert call("--help")["exit_codes"]["6"] == "permission"
+    assert call("--help")["exit_codes"]["6"] == "operator_required"
     rows = call("ls", "--harnesses", "--installed")["harnesses"]
     assert {h["driver"] for h in rows} == set(names)
     assert all(h["native_installed"] and not h["acp_installed"] for h in rows)
@@ -532,6 +534,11 @@ def drivers():
             assert "PRIVATE" not in json.dumps(health)
             assert next(w for w in health["workers"] if w["id"] == sid)["auth"] == "account_present"
             wait(send(sid, "secret"))
+            ref = send(sid, "cancel-question")
+            pending = wait(ref, 6)
+            call("stop", ref)
+            assert wait(ref, 5)["status"] == "cancelled"
+            call("send", sid, "--answer", pending["ticket"], "1,1", code=1)
             for text, outcome in (("steer", "steered"), ("reject-steer", "steer_failed")):
                 ref = send(sid, text)
                 for _ in range(100):
@@ -736,7 +743,9 @@ def run():
         call("stop", item)
     call("stop", held)
     wait(held, 5)
-    failed = call("new", "--from", src, "--", sys.executable, agent, "wrong", code=1)
+    bad_setup = ("new", "--key", "bad-setup", "--from", src, "--", sys.executable, agent, "wrong")
+    failed = call(*bad_setup, code=1)
+    assert call(*bad_setup, code=1)["ref"] == failed["ref"]
     assert wait(failed["ref"], 5)["status"] == "failed"
     assert read(failed["ref"])["reason"] == failed["error"]["message"]
     assert read(failed["ref"])["error"] == failed["error"]
@@ -925,6 +934,7 @@ def resources():
                for w in health["workers"])
     assert not call("ls", "--health", cwd=root)["workers"]
     assert new("", "--key", "alpha") == a
+    assert call("send", a, "--compact", code=1)["error"]["code"] == "driver_unsupported"
     error = call("new", "--", sys.executable, agent, code=1)["error"]
     assert error["code"] == "worker_limit" and error["retryable"]
     held = send(a, "hold")
@@ -972,6 +982,15 @@ def resources():
     assert call("send", a, "--key", "one", "changed", code=2)["error"]["code"] == "key_conflict"
     assert call(*notice, sender=a) == posted
     assert call("stop", a, "--prune", "1")["count"] == 0
+    # Pruning never erases the evidence required to reconcile interrupted work.
+    call("send", a, "--resume")
+    uncertain = send(a, "hold")
+    queued = send(a, "unclaimed")
+    kill()
+    assert call("stop", a, "--prune", "0")["count"] == 1
+    assert read(uncertain)["status"] == "uncertain" and read(uncertain)["prompt"] == "hold"
+    assert read(queued)["status"] == "queued" and read(queued)["prompt"] == "unclaimed"
+    assert call("read", a, "--queue")["refs"] == [queued]
     print("backpressure, dormant mailboxes, notifications and bounded cleanup passed")
 
 

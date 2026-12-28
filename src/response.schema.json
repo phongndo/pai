@@ -50,6 +50,24 @@
     "permission": ["id","ticket","ref","status"],
     "targets": ["skill","dry_run"]
   },
+  "allOf": [
+    {
+      "if": {"required": ["status"], "properties": {"status": {"const": "accepted"}}},
+      "then": {"required": ["ref"], "properties": {"ref": {"$ref": "#/$defs/ref"}}}
+    },
+    {
+      "if": {"required": ["status"], "properties": {"status": {"const": "done"}}},
+      "then": {"required": ["ref","reason"], "properties": {"ref": {"$ref": "#/$defs/ref"}}}
+    },
+    {
+      "if": {"required": ["status"], "properties": {"status": {"enum": ["notified","steer_requested"]}}},
+      "then": {"required": ["seq"], "properties": {"seq": {"$ref": "#/$defs/seq"}}}
+    },
+    {
+      "if": {"required": ["status"], "properties": {"status": {"enum": ["answered","selected"]}}},
+      "then": {"required": ["ticket"]}
+    }
+  ],
   "anyOf": [
     {"required": ["error"]}, {"required": ["version"]}, {"required": ["script","shell"]},
     {"required": ["sessions"]}, {"required": ["harnesses"]}, {"required": ["targets"]},
