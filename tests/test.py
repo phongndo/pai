@@ -63,6 +63,9 @@ def harnesses():
     names = [n for h in all_rows for n in [h["name"], *h["aliases"]]]
     assert len(names) == len(set(names))
     assert not any(h["installed"] for h in all_rows)
+    assert {h["name"]: h["successor"] for h in all_rows if h["successor"]} == {
+        "cursor": "grok", "gemini": "agy",
+    }
     expected = {
         "agy": ["agy", "acp"],
         "fx": ["fx", "acp"],
@@ -71,6 +74,11 @@ def harnesses():
         "codex": ["codex-acp"],
         "opencode": ["opencode", "acp"],
         "copilot": ["copilot", "--acp", "--stdio"],
+        "grok": ["grok", "agent", "stdio"],
+        "kiro": ["kiro-cli", "acp"],
+        "muse": ["muse", "acp"],
+        "cursor": ["cursor-agent", "acp"],
+        "gemini": ["gemini", "--acp"],
         "droid": ["droid", "exec", "--output-format", "acp-daemon"],
     }
     launch = project / "argv.json"
@@ -83,12 +91,12 @@ Path("argv.json").write_text(json.dumps([Path(sys.argv[0]).name, *sys.argv[1:]])
 os.execv(sys.executable, [sys.executable, {agent!r}])
 """)
         wrapper.chmod(0o700)
-    (path / "gemini").mkdir()
+    (path / "goose").mkdir()
     (project / "harnesses.json").write_text('{"evil":["fx"]}')
     available = call("ls", "--harnesses", "--installed")["harnesses"]
     assert {h["name"]: h["argv"] for h in available} == expected
     call("new", "evil", code=2)
-    call("new", "gemini", code=2)
+    call("new", "goose", code=2)
     assert not launch.exists() and not state.exists()
     state.mkdir(mode=0o700)
     config = state / "harnesses.json"
@@ -102,6 +110,7 @@ os.execv(sys.executable, [sys.executable, {agent!r}])
     config.chmod(0o600)
     assert not (state / "daemon.lock").exists()
     for name, argv in {**expected, "antigravity-acp": expected["agy"],
+                       "grok-build": expected["grok"], "muse-code": expected["muse"],
                        "local": ["fx", "acp", "--arg with spaces"]}.items():
         extra = ["--json", "$(should-not-run)", "a b"]
         sid = call("new", name, "--", *extra)["id"]

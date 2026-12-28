@@ -8,8 +8,11 @@ description: Use Pai to delegate coding tasks through ACP, coordinate parallel w
 Run in the same working directory as the intended session. Start with `pai --json ls`.
 Reuse a suitable session for follow-ups. For new context, discover names with
 `pai --json ls --harnesses --installed`. This checks executables only. Login and
-ACP capabilities depend on the native harness. Use `pai new claude`, `pai new agy`,
-`pai new fx` or `pai new pi` when installed. For an unlisted server, use
+ACP capabilities depend on the native harness. Use `pai new NAME` with an installed
+command such as `claude`, `codex`, `agy`, `pi`, `grok`, `fx`, `opencode`, `copilot`,
+`kiro` or `muse`. A nonempty `successor` marks a legacy command. For new work use
+`agy` for Antigravity and `grok` for Grok Build. Honor explicit harness choices
+and resume existing sessions by ID. For an unlisted server, use
 `pai new -- PROGRAM ARGS...` with its documented ACP stdio command. Never install
 an adapter, change permissions or switch accounts based on a discovery result.
 

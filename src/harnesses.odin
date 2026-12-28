@@ -64,6 +64,7 @@ Harness :: struct {
 	name:              string,
 	aliases, argv:     []string,
 	custom, installed: bool,
+	successor:         string,
 }
 
 matches :: proc(h: Harness, name: string) -> bool {
@@ -187,14 +188,25 @@ list_harnesses :: proc(installed_only: bool) {
 		item := h
 		item.installed = executable(h.argv[0], dirs) != ""
 		if !item.installed && installed_only {continue}
+		// A successor may use different accounts and native session IDs.
+		// This hint is for discovery only. Never redirect launches or resumes.
+		switch item.name {
+		case "cursor":
+			item.successor = "grok"
+		case "gemini":
+			item.successor = "agy"
+		}
 		if machine {
 			append(&rows, item)
 		} else {
+			hint := ""
+			if item.successor != "" {hint = cat("  (legacy, use ", item.successor, ")")}
 			fmt.printf(
-				"%-14s %-8s %s\n",
+				"%-14s %-8s %s%s\n",
 				item.name,
 				"found" if item.installed else "missing",
 				encode(item.argv),
+				hint,
 			)
 		}
 	}

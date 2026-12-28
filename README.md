@@ -48,12 +48,21 @@ settings and a provider login. Actual capabilities are negotiated on connection.
 | Shortcut | Local command |
 | --- | --- |
 | `pai new claude` | `claude-agent-acp` from [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp) |
-| `pai new agy` | `agy acp` or `antigravity acp` |
-| `pai new fx` | `fx acp` from [Vercel FX](https://github.com/vercel-labs/fx) |
-| `pai new pi` | [`pi-acp`](https://www.npmjs.com/package/pi-acp) with `pi` installed |
 | `pai new codex` | `codex-acp` |
-| `pai new copilot` | `copilot --acp --stdio` |
+| `pai new agy` | `agy acp` or `antigravity acp` |
+| `pai new pi` | [`pi-acp`](https://www.npmjs.com/package/pi-acp) with `pi` installed |
+| `pai new grok` | [Grok Build](https://docs.grok.com/build/cli/headless-scripting#acp) via `grok agent stdio` |
+| `pai new fx` | `fx acp` from [Vercel FX](https://github.com/vercel-labs/fx) |
 | `pai new opencode` | `opencode acp` |
+| `pai new copilot` | `copilot --acp --stdio` |
+| `pai new kiro` | `kiro-cli acp` |
+| `pai new muse` | `muse acp` from Muse Code |
+
+For new sessions, [Google directs Gemini CLI users to Antigravity](https://geminicli.com/)
+and [Cursor is now Grok Build](https://forum.cursor.com/t/cursor-is-now-grok-build/179623).
+Discovery marks `gemini` and `cursor` as legacy. The JSON `successor` field names
+`agy` and `grok` respectively and is empty for other entries. These are suggestions.
+Pai keeps each original launch command and never switches a session to a different harness.
 
 The [built-in list](src/harnesses.odin) contains 48 launch commands. It recognizes
 all 46 [ACP registry](https://agentclientprotocol.com/get-started/registry) IDs
@@ -236,7 +245,8 @@ for all four systems. Native Linux ARM64 execution remains unverified.
 | --- | --- |
 | Antigravity 1.6.4, Vercel FX 0.0.21, codex-acp 2.9.0, GitHub Copilot CLI 1.0.118 | Prompt, native reload and recall of a random marker passed. Copilot also had an empty-session reload failure before the prompt test. |
 | claude-agent-acp 0.114.0, pi-acp 0.0.36 with Pi 1.12.0, OpenCode 2.6.7, Kilo 7.8.32 | Created sessions, advertised commands and reloaded. Prompts needed provider authentication. |
-| Gemini CLI, Qwen Code, Cursor, Cline 3.0.77 and Kiro | Authentication required before a session could be created. |
+| Grok Build 1.0.104, Muse Code 1.4.28, Kiro, Qwen Code, Cline 3.0.77 | Authentication required before a session could be created. |
+| Legacy Gemini CLI and Cursor CLI | Both required authentication during session creation. |
 | Goose 1.60.2 | Initialized, then returned ACP error -32603 during session creation. |
 | Mistral Vibe 3.1.5 | Session startup timed out after 60 seconds. |
 | Other shortcuts | No live validation yet. |
