@@ -31,6 +31,8 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   ls [--health]                    list sessions or check workers and limits
   ls --children [ID] | --siblings [ID]  use @name in place of IDs
   ls --harnesses [--installed]      show known launch commands
+  hook add EVENT ./PROGRAM [--timeout S]  register a local callback
+  hook ls | hook remove ID          inspect or remove callbacks
   install skill [TARGET ...] [--list | --dry-run]   set up the Pai skill
   uninstall skill [TARGET ...] [--dry-run]         undo setup
   --schema                         print the JSON response schema
@@ -336,6 +338,10 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 		return strings.to_string(out)
 	}
 	switch cmd {
+	case "hook":
+		if "hooks" in data {
+			for v in arr(data["hooks"]) {h := obj(v); fmt.sbprintln(&out, str(h["id"]), str(h["event"]), str(h["state"]), str(h["program"]), cat("pending=", str(h["pending"])), str(h["last_failure"]))}
+		} else {fmt.sbprintln(&out, str(data["id"]), str(data["status"]))}
 	case "new":
 		fmt.sbprintln(&out, str(data["id"]))
 	case "send", "stop":
@@ -402,6 +408,7 @@ cli :: proc(argv: []string) {
 							"ls",
 							"install",
 							"uninstall",
+							"hook",
 						},
 						"usage" = HELP,
 						"exit_codes" = Obj {
@@ -430,11 +437,19 @@ cli :: proc(argv: []string) {
 		if machine {fmt.println(encode(Obj{"schema_version" = i64(1), "shell" = "zsh", "script" = script}))} else {fmt.print(script)}
 		return
 	}
+	if env("PAI_HOOK") != "" &&
+	   args[0] != "read" &&
+	   args[0] != "ls" &&
+	   args[0] != "wait" {die("hook callbacks are read-only", 1, .permission_denied)}
 	if args[0] == "install" || args[0] == "uninstall" {skill_cli(args); return}
 	cwd := os.getwd(context.allocator) or_else ""
 	if cwd == "" {die("working directory unavailable")}
-	r, why, ok := parse(args, cwd, env("PAI_SESSION"), &machine, true)
-	if !ok {die(why)}
+	r: Request
+	if args[0] == "hook" {r = hook_request(args[1:], cwd, env("PAI_SESSION"))} else {
+		why: string; ok: bool
+		r, why, ok = parse(args, cwd, env("PAI_SESSION"), &machine, true)
+		if !ok {die(why)}
+	}
 	if r.cmd == "ls" && r.mode != "" && r.mode != "--health" {
 		list_harnesses(r.mode == "--installed")
 		return

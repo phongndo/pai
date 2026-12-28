@@ -26,6 +26,7 @@
     "sessions": {"type": "array","items": {"$ref": "#/$defs/session"}},
     "turns": {"type": "array","items": {"$ref": "#/$defs/turn"},"maxItems": 20},
     "events": {"type": "array","items": {"$ref": "#/$defs/event"},"maxItems": 50},
+    "hooks": {"type":"array","items":{"type":"object","required":["id","event","state","pending","seq","program","timeout","last_failure","failure_seq"]}},
     "harnesses": {"type": "array","items": {"type": "object","required": ["name","installed","argv","driver"]}},
     "workers": {"type": "array","items": {"type": "object","required": ["id","status","installed","negotiated","auth","driver"]}},
     "limits": {"type": "object","required": ["workers","queue","total_queue","idle_seconds"]},
@@ -70,7 +71,7 @@
   ],
   "anyOf": [
     {"required": ["error"]}, {"required": ["version"]}, {"required": ["script","shell"]},
-    {"required": ["sessions"]}, {"required": ["harnesses"]}, {"required": ["targets"]},
+    {"required": ["hooks"]}, {"required": ["sessions"]}, {"required": ["harnesses"]}, {"required": ["targets"]},
     {"required": ["status"]}, {"required": ["id","refs"]}, {"required": ["events"]},
     {"required": ["context"]}, {"required": ["source"]}
   ],

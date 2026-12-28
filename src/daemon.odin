@@ -500,7 +500,7 @@ serve :: proc() {
 	if p.pipe(&termination) != .OK {return}
 	for fd in termination {configure(fd)}
 	p.signal(.SIGTERM, terminate)
-	children.allocator = heap
+	children.allocator = heap; jobs.allocator = heap
 	peers = make([dynamic]Peer, 0, 16, heap)
 	fds := make([dynamic]p.pollfd, 0, 17, heap)
 	for {
@@ -518,6 +518,10 @@ serve :: proc() {
 		}
 		delay := -1
 		now := ms()
+		if hook_enabled {
+			run_hooks(now)
+			if len(jobs) > 0 || hook_pending {delay = 20}
+		}
 		if len(children) > 0 {
 			reap(now)
 			if len(children) > 0 {delay = 10}

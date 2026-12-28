@@ -97,6 +97,8 @@ reap :: proc(now: int) {
 }
 
 shutdown :: proc() {
+	for job in jobs {p.kill(-job.pid, .SIGKILL); p.kill(job.pid, .SIGKILL)}
+	for job in jobs {p.waitpid(job.pid, nil, {}); finish_job(job.id, "uncertain")}
 	for peer in peers {
 		if x, ok := peer.(^Agent); ok && x.state != nil {
 			offline(x, "daemon stopping")

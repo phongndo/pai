@@ -994,6 +994,70 @@ def resources():
     print("backpressure, dormant mailboxes, notifications and bounded cleanup passed")
 
 
+def hooks():
+    sid = new()
+    log = project / "hook-output"
+    script = project / "watch"
+    slow = project / "slow"
+    def write(file, body):
+        file.write_text(f"#!{sys.executable}\n" + body)
+        file.chmod(0o700)
+    write(script, """import os, sys, subprocess, json
+event = json.load(sys.stdin)
+assert set(event) == {'seq','at','event','id','turn','ref','schema_version'}
+assert os.environ['PAI_EVENT_SEQ'] == event['seq']
+assert 'TEST_PAI' not in os.environ
+assert subprocess.run(['pai','send',event['id'],'recursive']).returncode == 1
+assert subprocess.run(['pai','read',event['ref']]).returncode == 0
+with open("hook-output", "a") as f:
+    print(event["ref"], file=f)
+""")
+    write(slow, "import time; time.sleep(8)")
+    add = ("hook", "add", "turn.completed", "./watch")
+    call(*add, sender=sid, code=1)
+    call("hook", "add", "completed", "./watch", code=2)
+    hook = call(*add)["id"]
+    assert call(*add)["id"] == hook
+    assert not call("hook", "ls", cwd=root)["hooks"]
+    timeout = call("hook", "add", "turn.completed", "./slow", "--timeout", "1")["id"]
+
+    def status(key, expected):
+        for _ in range(120):
+            item = next(x for x in call("hook", "ls")["hooks"] if x["id"] == key)
+            if item["state"] == expected and item["pending"] == "0":
+                return item
+            time.sleep(.025)
+        raise AssertionError(item)
+
+    refs = [send(sid, "secret body") for _ in range(2)]
+    wait(refs[-1])
+    status(hook, "ok")
+    assert log.read_text().splitlines() == refs
+    assert status(timeout, "timeout")["failure_seq"] != "0"
+    call("hook", "remove", timeout)
+    write(script, 'open("changed", "w").close()')
+    wait(send(sid, "another"))
+    status(hook, "failed")
+    assert not (project / "changed").exists()
+    call("hook", "remove", hook)
+    # An interrupted delivery may have had a side effect. Pending events on
+    # a different hook still drain after restart.
+    write(script, 'open("recovered","a").write("x")')
+    armed = call("hook", "add", "session.closed", "./watch")["id"]
+    write(slow, "import time; time.sleep(0.6)")
+    interrupted = call("hook", "add", "message.received", "./slow")["id"]
+    call("send", sid, "--notify", "wake")
+    status(interrupted, "running")
+    kill()
+    status(interrupted, "uncertain")
+    status(armed, "ok")
+    assert (project / "recovered").read_text() == "x"
+    call("hook", "remove", armed)
+    call("hook", "remove", interrupted)
+    assert not call("hook", "ls")["hooks"]
+    print("ordered asynchronous hooks, timeouts, script changes, recovery and recursion guards passed")
+
+
 def coordination():
     state.mkdir(mode=0o700)
     (state/"limits.json").write_text('{"max_depth":1,"descendants":2}')
@@ -1055,6 +1119,10 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
     try:
         state = root / "coord"
+        env["PAI_HOME"] = str(state)
+        hooks()
+        kill()
+        state = root / "coordination"
         env["PAI_HOME"] = str(state)
         coordination()
         kill()

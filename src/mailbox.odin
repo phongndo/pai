@@ -589,6 +589,8 @@ handle :: proc(c: ^Client, req: Request) {
 		return
 	}
 	switch r.cmd {
+	case "hook":
+		manage_hooks(c, r)
 	case "ls":
 		if r.mode == "--health" {health(c, r.cwd); return}
 		list_sessions(c, r)

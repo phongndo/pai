@@ -4,6 +4,7 @@ if zmodload -F zsh/net/socket b:zsocket && zmodload -F zsh/stat b:zstat &&
   function pai {
     emulate -L zsh
     unsetopt multibyte
+    if [[ -n $PAI_HOOK ]]; then command pai "$@"; return; fi
     local verb=$1 REPLY
     [[ $verb == --json ]] && verb=$2
     case $verb in

@@ -184,8 +184,26 @@ open_store :: proc() {
             when 'permission' then 'permission.requested' when 'question' then 'question.requested'
             when 'notification' then 'message.received' when 'children_settled' then 'children.settled'
             else kind end event from events e;
+        create table if not exists hooks(id integer primary key autoincrement,
+            cwd text,topic text,program text,digest text,timeout integer,
+            state text default 'ready',seq integer default 0,last_failure text default '',failure_seq integer default 0,
+            unique(cwd,topic,program));
+        create table if not exists outbox(hook integer,seq integer,id text,turn integer,at integer,
+            primary key(hook,seq)) without rowid;
+        update hooks set state='uncertain',last_failure='uncertain',failure_seq=seq where state='running';
+        `,
+			nil,
+			nil,
+			nil,
+		),
+	)
+	configure_hooks()
+	check_db(
+		sqlite3_exec(
+			db,
+			`
         insert into events(id,turn,kind,detail)
-            select id,turn,'uncertain','daemon restarted' from turns where status in ('running','cancelling');
+            select id,turn,'uncertain' ,'daemon restarted' from turns where status in ('running','cancelling');
 		update turns set status='uncertain', reason='daemon restarted' where status in ('running','cancelling');
 		insert into events(id,turn,kind,detail)
 			select id,'',case when native='' then 'failed' else 'offline' end,'daemon restarted'
