@@ -52,6 +52,70 @@ def kill():
             time.sleep(0.01)
 
 
+def harnesses():
+    # Only mock executables are on PATH. Resolving the catalog must not run
+    # them, create a daemon, consult project config or download anything.
+    path = root / "tools with spaces"
+    path.mkdir()
+    original = env["PATH"]
+    env["PATH"] = str(path)
+    all_rows = call("ls", "--harnesses")["harnesses"]
+    names = [n for h in all_rows for n in [h["name"], *h["aliases"]]]
+    assert len(names) == len(set(names))
+    assert not any(h["installed"] for h in all_rows)
+    expected = {
+        "agy": ["agy", "acp"],
+        "fx": ["fx", "acp"],
+        "claude": ["claude-agent-acp"],
+        "pi": ["pi-acp"],
+        "codex": ["codex-acp"],
+        "opencode": ["opencode", "acp"],
+        "copilot": ["copilot", "--acp", "--stdio"],
+        "droid": ["droid", "exec", "--output-format", "acp-daemon"],
+    }
+    launch = project / "argv.json"
+    for program, *_ in expected.values():
+        wrapper = path / program
+        wrapper.write_text(f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+Path("argv.json").write_text(json.dumps([Path(sys.argv[0]).name, *sys.argv[1:]]))
+os.execv(sys.executable, [sys.executable, {agent!r}])
+""")
+        wrapper.chmod(0o700)
+    (path / "gemini").mkdir()
+    (project / "harnesses.json").write_text('{"evil":["fx"]}')
+    available = call("ls", "--harnesses", "--installed")["harnesses"]
+    assert {h["name"]: h["argv"] for h in available} == expected
+    call("new", "evil", code=2)
+    call("new", "gemini", code=2)
+    assert not launch.exists() and not state.exists()
+    state.mkdir(mode=0o700)
+    config = state / "harnesses.json"
+    for invalid in ("not-json", "[]", '{"claude-acp":["fx"]}', '{"test":"fx acp"}',
+                    '{"test":["./agent"]}', '{"test":["fx",2]}'):
+        config.write_text(invalid)
+        call("ls", "--harnesses", code=2)
+    config.write_text(json.dumps({"local": [str(path / "fx"), "acp", "--arg with spaces"]}))
+    config.chmod(0o666)
+    call("new", "local", code=2)
+    config.chmod(0o600)
+    assert not (state / "daemon.lock").exists()
+    for name, argv in {**expected, "antigravity-acp": expected["agy"],
+                       "local": ["fx", "acp", "--arg with spaces"]}.items():
+        extra = ["--json", "$(should-not-run)", "a b"]
+        sid = call("new", name, "--", *extra)["id"]
+        assert json.loads(launch.read_text()) == argv + extra
+        call("stop", sid, "--close")
+    config.unlink()
+    # Saved argv stays valid after deleting a shortcut.
+    assert call("send", sid, "--resume")["id"] == sid
+    wait(send(sid, "follow-up"))
+    call("stop", sid, "--close")
+    env["PATH"] = original
+    print("offline discovery, named launches, literal argv and custom registrations passed")
+
+
 def run():
     assert call("--version")["version"] == "0.1.0"
     call("send", code=2)
@@ -188,5 +252,9 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
     try:
         run()
+        kill()
+        state = root / "catalog"
+        env["PAI_HOME"] = str(state)
+        harnesses()
     finally:
         kill()

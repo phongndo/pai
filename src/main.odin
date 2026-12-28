@@ -13,7 +13,8 @@ import "core:unicode/utf8"
 
 VERSION :: "0.1.0"
 HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
-  new [--parent ID] [--from ID:TURN] -- PROGRAM [ARG ...]
+  new [--parent ID] [--from ID:TURN] NAME [-- ARG ...]
+  new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
   send ID --select TICKET OPTION   answer a permission request
   send ID --resume                 load a disconnected session
@@ -21,6 +22,7 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   read ID[:TURN] [--limit N | --commands | --events | --packet]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   ls                               list sessions
+  ls --harnesses [--installed]      show known launch commands
 Use --json before the command. For --packet or --from, optionally supply
 --objective, --decisions, --artifacts and --open with short text values.`
 
@@ -59,21 +61,11 @@ ref_parts :: proc(ref: string) -> (string, string) {
 	return ref, ""
 }
 
-resolve :: proc(name: string) -> string {
-	if strings.contains(name, "/") {
-		if p.access(cs(name), {.X_OK}) == .OK {
-			if strings.has_prefix(name, "/") {return name}
-			dir, _ := os.getwd(context.allocator)
-			return fmt.tprintf("%s/%s", dir, name)
-		}
-	} else {
-		for dir in strings.split(env("PATH"), ":") {
-			if dir == "" {continue}
-			file := fmt.tprintf("%s/%s", dir, name)
-			if p.access(cs(file), {.X_OK}) == .OK {return resolve(file)}
-		}
-	}
-	die("ACP executable not found or not executable")
+resolve :: proc(name, cwd: string) -> string {
+	path := executable(name, strings.split(env("PATH"), ":"))
+	if path == "" {die(cat("ACP executable not found or not executable: ", name))}
+	if strings.has_prefix(path, "/") {return path}
+	return cat(cwd, "/", path)
 }
 
 parse :: proc(args: []string) -> (r: Request) {
@@ -95,6 +87,7 @@ parse :: proc(args: []string) -> (r: Request) {
 		   (r.turn == "" && strings.contains(args[1], ":")) {die("invalid session reference")}
 		if r.cmd == "send" && r.turn != "" {die("send takes a session ID")}
 	}
+	harness := ""
 	refs: [dynamic]string
 	for len(a) > 0 {
 		flag := take(&a)
@@ -129,7 +122,19 @@ parse :: proc(args: []string) -> (r: Request) {
 				r.args = a
 				a = nil
 			case:
-				die("use pai new -- PROGRAM [ARG ...]")
+				if harness != "" || strings.has_prefix(flag, "-") {
+					die("use pai new NAME [-- ARG ...] or pai new -- PROGRAM [ARG ...]")
+				}
+				harness = flag
+			}
+		case "ls":
+			switch flag {
+			case "--harnesses":
+				if r.mode == "" {r.mode = flag}
+			case "--installed":
+				r.mode = flag
+			case:
+				die("unknown ls option")
 			}
 		case "send":
 			if r.message != "" || r.mode != "" {die("quote the message as one argument")}
@@ -188,8 +193,9 @@ parse :: proc(args: []string) -> (r: Request) {
 	   r.mode != "--packet" {die("context fields need --packet or --from")}
 	switch r.cmd {
 	case "new":
-		if len(r.args) == 0 {die("use pai new -- PROGRAM [ARG ...]")}
-		r.args[0] = resolve(r.args[0])
+		if harness != "" {r.args = launch_args(harness, r.args)}
+		if len(r.args) == 0 {die("use pai new NAME or pai new -- PROGRAM [ARG ...]")}
+		r.args[0] = resolve(r.args[0], r.cwd)
 		if r.parent == "" {r.parent = r.sender}
 		if r.source != "" {
 			_, turn := ref_parts(r.source)
@@ -321,17 +327,21 @@ main :: proc() {
 		fmt.println(HELP)
 		return
 	}
-	if args[0] == "--version" {fmt.println(encode(Row{"version" = VERSION}))
-		return}
+	if args[0] == "--version" {
+		fmt.println(encode(Row{"version" = VERSION}))
+		return
+	}
 	if args[0] == "--daemon" {
 		serve()
 		return
 	}
 	r := parse(args)
+	if r.cmd == "ls" && r.mode != "" {
+		list_harnesses(r.mode == "--installed")
+		return
+	}
 	exe := os.get_executable_path(context.allocator) or_else ""
-	home := env("PAI_HOME")
-	if home == "" && env("HOME") != "" {home = cat(env("HOME"), "/.pai")}
-	if !strings.has_prefix(home, "/") {die("PAI_HOME must be absolute")}
+	home := state_dir()
 	p.umask(p.S_IRWXG + p.S_IRWXO)
 	p.mkdir(cs(home), p.S_IRWXU)
 	st: p.stat_t
