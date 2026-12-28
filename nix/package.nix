@@ -60,5 +60,10 @@ stdenv.mkDerivation {
     install -Dm755 pai $out/bin/pai
     install -Dm644 ${../skills/pai/SKILL.md} $out/share/pai/skills/pai/SKILL.md
   '';
-  meta.mainProgram = "pai";
+  meta = {
+    description = "Dispatch and coordinate native coding agents and ACP sessions";
+    homepage = "https://github.com/phongndo/pai";
+    license = lib.licenses.mit;
+    mainProgram = "pai";
+  };
 }
