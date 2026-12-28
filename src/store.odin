@@ -78,7 +78,7 @@ encode :: proc(value: any) -> string {
 }
 
 decode :: proc(s: string) -> json.Value {
-	v, err := json.parse(s, .JSON, true)
+	v, err := json.parse_string(s, .JSON, true)
 	if err != nil {return nil}
 	return v
 }
@@ -99,6 +99,10 @@ open_store :: proc() {
 		turn integer primary key, id text, sender text, prompt text, status text default 'queued',
 		result text default '', reason text default '')`,
 	)
+	query(
+		`create table if not exists receipts(
+		id text, sender text, key text, turn integer, primary key(id,sender,key))`,
+	)
 	query("create index if not exists mailbox on turns(id,status,turn)")
 	query("create index if not exists history on turns(id,turn)")
 	query(
@@ -116,7 +120,7 @@ open_store :: proc() {
 		"update turns set status='uncertain', reason='daemon restarted' where status in ('running','cancelling')",
 	)
 	query(
-		"update sessions set status='offline', error='daemon restarted' where status not in ('offline','failed')",
+		"update sessions set status='offline', commands='[]', error='daemon restarted' where status not in ('offline','failed')",
 	)
 	query("commit")
 }
@@ -140,9 +144,10 @@ get_turn :: proc(id, turn: string) -> Row {
 	)
 }
 
-enqueue :: proc(id, sender, prompt: string) -> string {
+enqueue :: proc(id, sender, prompt: string, key := "") -> string {
 	t :=
 		one("insert into turns(id,sender,prompt) values(?,?,?) returning turn", id, sender, prompt)["turn"]
+	if key != "" {query("insert into receipts values(?,?,?,?)", id, sender, key, t)}
 	event(id, t, "queued", sender)
 	return cat(id, ":", t)
 }

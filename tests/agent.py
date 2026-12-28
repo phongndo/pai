@@ -56,7 +56,7 @@ for line in sys.stdin:
         active = rid
         text = params["prompt"][0]["text"]
         update("agent_thought_chunk", content={"type": "text", "text": "PRIVATE"})
-        if text == "hold":
+        if text in ("hold", "revoke"):
             continue
         if text == "crash":
             sys.exit(10)
@@ -81,6 +81,8 @@ for line in sys.stdin:
             ref = subprocess.check_output([pai, "send", child, "hello"], text=True).strip()
             subprocess.check_call([pai, "wait", ref], stdout=subprocess.DEVNULL)
             finish(ref)
+        elif text == "probe":
+            emit(id=100, method="fs/read_text_file", params={"sessionId": session, "path": "/missing"})
         elif text == "limited":
             finish("partial", "max_tokens")
         else:
@@ -88,7 +90,12 @@ for line in sys.stdin:
             finish(text)
     elif op == "session/cancel":
         assert rid is None and params["sessionId"] == session and not pending
+        if text == "revoke":
+            update("available_commands_update", availableCommands=[])
         finish(reason="cancelled")
+    elif rid == 100:
+        assert m["error"]["code"] == -32601
+        finish("client refused")
     elif rid == "approval":
         assert pending
         pending = False

@@ -1,7 +1,6 @@
 #+feature dynamic-literals
 package pai
 
-import "core:strings"
 
 // A packet is a bounded snapshot of one chosen exchange. Source references
 // remain useful when a recipient needs to retrieve an omitted detail.
@@ -42,22 +41,31 @@ read_session :: proc(c: ^Peer, r: Request, s: Row) {
 		}{rows})
 	case "--packet":
 		p := packet(r, cat(r.id, ":", r.turn))
-		if p == nil {fail(c, "packet requires a completed turn and at most 12 KiB"); return}
+		if p == nil {
+			fail(c, "packet requires a completed turn and at most 12 KiB")
+			return
+		}
 		reply(c, p)
 	case:
 		rows := query(
 			`select id||':'||turn ref,sender,status,reason,
-			prompt,substr(result,1,65537) result from turns
+			prompt,case when ?='' then substr(result,1,65537) else result end result from turns
 			where id=? and (?='' or turn=?) order by turn desc limit ?`,
+			r.turn,
 			r.id,
 			r.turn,
 			r.turn,
 			dec(r.limit),
 		)
-		if r.turn != "" && len(rows) == 0 {fail(c, "unknown turn", 3); return}
+		if r.turn != "" && len(rows) == 0 {
+			fail(c, "unknown turn", 3)
+			return
+		}
 		for &t in rows {
-			if r.turn == "" {t["prompt"] = clip(t["prompt"], 12288)}
-			t["result"] = clip(t["result"], 65536)
+			if r.turn == "" {
+				t["prompt"] = clip(t["prompt"], 12288)
+				t["result"] = clip(t["result"], 65536)
+			}
 		}
 		reply(c, struct {
 			id, native, status, reason: string,
@@ -75,9 +83,15 @@ wait_for_start :: proc(c: ^Peer, id: string) {
 
 wake :: proc(c: ^Peer) {
 	if c.sid != "" {
-		s := one("select id,native,status,error,can_load from sessions where id=?", c.sid)
+		s := one(
+			"select id,native,status,error,can_load,(select id||':'||max(turn) from turns where id=s.id) ref from sessions s where id=?",
+			c.sid,
+		)
 		if s["status"] == "starting" {return}
-		if s["error"] != "" {reply(c, s, 1); return}
+		if s["error"] != "" {
+			reply(c, s, 1)
+			return
+		}
 		reply(c, s)
 		return
 	}
@@ -102,6 +116,7 @@ wake :: proc(c: ^Peer) {
 					"id" = id,
 					"status" = "permission",
 					"ticket" = pending["ticket"],
+					"ref" = cat(id, ":", dec(agent(id).turn)),
 					"request" = decode(pending["params"]),
 				},
 				6,
@@ -126,9 +141,21 @@ wait_turns :: proc(c: ^Peer, r: Request) {
 	c.refs = make([dynamic]string, 0, len(r.args), heap)
 	for ref in r.args {
 		id, turn := ref_parts(ref)
-		if session(id, r.cwd) == nil {fail(c, "unknown session in this directory", 3); return}
-		t := get_turn(id, turn)
-		if t == nil {fail(c, "unknown turn", 3); return}
+		if session(id, r.cwd) == nil {
+			fail(c, "unknown session in this directory", 3)
+			return
+		}
+		t := one(
+			`select id||':'||turn ref from turns where id=? and (?='' or turn=?)
+			order by turn desc limit 1`,
+			id,
+			turn,
+			turn,
+		)
+		if t == nil {
+			fail(c, "unknown turn", 3)
+			return
+		}
 		append(&c.refs, keep(t["ref"]))
 	}
 	c.phase = .Waiting
@@ -137,15 +164,17 @@ wait_turns :: proc(c: ^Peer, r: Request) {
 }
 
 create :: proc(c: ^Peer, r: Request) {
-	if len(r.args) == 0 ||
-	   (r.parent != "" &&
-			   session(r.parent, r.cwd) ==
-				   nil) {fail(c, "invalid executable or parent in this directory", 3); return}
+	if len(r.args) == 0 || (r.parent != "" && session(r.parent, r.cwd) == nil) {
+		fail(c, "invalid executable or parent in this directory", 3)
+		return
+	}
 	context_packet := ""
 	if r.source != "" {
 		p := packet(r, r.source)
-		if p ==
-		   nil {fail(c, "need a completed local turn and packet of at most 12 KiB", 3); return}
+		if p == nil {
+			fail(c, "need a completed local turn and packet of at most 12 KiB", 3)
+			return
+		}
 		context_packet = encode(p)
 	}
 	id := one("select lower(hex(randomblob(8))) id")["id"]
@@ -163,35 +192,63 @@ create :: proc(c: ^Peer, r: Request) {
 	query("commit")
 	if launch(session(id, r.cwd), r.environment) == nil {
 		query("update sessions set status='failed',error='launch failed' where id=?", id)
-		fail(c, "cannot launch ACP process"); return
+		fail(c, "cannot launch ACP process")
+		return
 	}
 	wait_for_start(c, id)
 }
 
 send :: proc(c, x: ^Peer, r: Request, s: Row) {
-	if r.mode == "--select" {select_option(c, x, r); return}
+	if r.mode == "--select" {
+		select_option(c, x, r)
+		return
+	}
 	if r.mode == "--resume" {
-		if x != nil ||
-		   s["native"] == "" ||
-		   s["can_load"] !=
-			   "1" {fail(c, "need an offline native session with loadSession"); return}
-		if launch(s, r.environment) == nil {fail(c, "cannot relaunch agent"); return}
+		if x != nil || s["native"] == "" || s["can_load"] != "1" {
+			fail(c, "need an offline native session with loadSession")
+			return
+		}
+		if launch(s, r.environment) == nil {
+			fail(c, "cannot relaunch agent")
+			return
+		}
 		query("update sessions set status='starting',error='' where id=?", r.id)
 		wait_for_start(c, r.id)
 		return
 	}
-	if x == nil ||
-	   x.phase == .Initialize ||
-	   x.phase == .Setup {fail(c, "session unavailable, check ls and send ID --resume"); return}
-	if len(r.message) == 0 || len(r.message) > 65536 {fail(c, "invalid message", 2); return}
-	if strings.has_prefix(r.message, "/") {
-		cmd := strings.split_n(r.message, " ", 2)[0][1:]
-		found := false
-		for v in arr(decode(s["commands"])) {if str(obj(v)["name"]) == cmd {found = true}}
-		if !found {fail(c, "command not advertised, check read ID --commands"); return}
+	// Return the original receipt even after an ambiguous disconnect. A key
+	// never authorizes another attempt at agent-side effects.
+	if r.key != "" {
+		t := one(
+			`select t.turn,t.prompt from receipts r join turns t on r.turn=t.turn
+			where r.id=? and r.sender=? and r.key=?`,
+			r.id,
+			r.sender,
+			r.key,
+		)
+		if t != nil {
+			if t["prompt"] != r.message {
+				fail(c, "key already used with a different prompt", 2)
+				return
+			}
+			reply(c, Row{"ref" = cat(r.id, ":", t["turn"]), "status" = "accepted"})
+			return
+		}
+	}
+	if x == nil || x.phase == .Initialize || x.phase == .Setup {
+		fail(c, "session unavailable, check ls and send ID --resume")
+		return
+	}
+	if len(r.message) == 0 || len(r.message) > 65536 {
+		fail(c, "invalid message", 2)
+		return
+	}
+	if !advertised(r.message, s["commands"]) {
+		fail(c, "command not advertised, check read ID --commands")
+		return
 	}
 	query("begin")
-	ref := enqueue(r.id, r.sender, r.message)
+	ref := enqueue(r.id, r.sender, r.message, r.key)
 	query("commit")
 	reply(c, Row{"ref" = ref, "status" = "accepted"})
 	dispatch(x)
@@ -199,7 +256,10 @@ send :: proc(c, x: ^Peer, r: Request, s: Row) {
 
 stop :: proc(c, x: ^Peer, r: Request) {
 	if r.mode == "--close" {
-		if x == nil || x.phase != .Idle {fail(c, "close requires an idle agent"); return}
+		if x == nil || x.phase != .Idle {
+			fail(c, "close requires an idle agent")
+			return
+		}
 		disconnect(x, "released")
 		reply(c, Row{"status" = "offline"})
 		return
@@ -217,17 +277,32 @@ stop :: proc(c, x: ^Peer, r: Request) {
 			reply(c, Row{"status" = "cancelled", "ref" = t["ref"]})
 			return
 		}
-		if t["status"] != "running" {fail(c, "turn not active", 3); return}
+		if t["status"] != "running" {
+			fail(c, "turn not active", 3)
+			return
+		}
 	}
-	if x == nil || x.phase != .Running {fail(c, "no running turn", 3); return}
+	if x == nil || x.phase != .Running {
+		fail(c, "no running turn", 3)
+		return
+	}
 	cancel(x)
 	reply(c, Row{"status" = "cancelling", "ref" = cat(r.id, ":", dec(x.turn))})
 }
 
 handle :: proc(c: ^Peer, r: Request) {
-	if r.sender != "" &&
-	   session(r.sender, r.cwd) == nil {fail(c, "sender outside this directory", 3); return}
-	if r.limit < 1 || r.limit > 20 {fail(c, "invalid limit", 2); return}
+	if r.sender != "" && session(r.sender, r.cwd) == nil {
+		fail(c, "sender outside this directory", 3)
+		return
+	}
+	if r.limit < 1 || r.limit > 20 || r.timeout < 0 || r.timeout > 86400 || len(r.key) > 128 {
+		fail(c, "invalid request bounds", 2)
+		return
+	}
+	if r.cmd == "wait" && (len(r.args) == 0 || len(r.args) > 64) {
+		fail(c, "invalid wait targets", 2)
+		return
+	}
 	switch r.cmd {
 	case "ls":
 		rows := query(
@@ -246,7 +321,10 @@ handle :: proc(c: ^Peer, r: Request) {
 		wait_turns(c, r)
 	case:
 		s := session(r.id, r.cwd)
-		if s == nil {fail(c, "unknown session in this directory", 3); return}
+		if s == nil {
+			fail(c, "unknown session in this directory", 3)
+			return
+		}
 		x := agent(r.id)
 		switch r.cmd {
 		case "send":

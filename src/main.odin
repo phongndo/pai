@@ -9,11 +9,12 @@ import "core:strconv"
 import "core:strings"
 import p "core:sys/posix"
 import "core:time"
+import "core:unicode/utf8"
 
 VERSION :: "0.1.0"
 HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   new [--parent ID] [--from ID:TURN] -- PROGRAM [ARG ...]
-  send ID TEXT | -                 queue a turn, print ID:TURN
+  send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
   send ID --select TICKET OPTION   answer a permission request
   send ID --resume                 load a disconnected session
   wait ID[:TURN] ... [--timeout SECONDS]   first completion or blocker
@@ -30,15 +31,20 @@ Arr :: json.Array
 str :: proc(v: Val) -> string {return v.(string) or_else ""}
 obj :: proc(v: Val) -> Obj {return v.(Obj) or_else nil}
 arr :: proc(v: Val) -> Arr {return v.(Arr) or_else nil}
-num :: proc(s: string) -> int {n, _ := strconv.parse_int(s, 10); return n}
+num :: proc(s: string) -> int {
+	n, _ := strconv.parse_int(s, 10)
+	return n
+}
 dec :: proc(n: int) -> string {return fmt.tprint(n)}
 env :: proc(k: string) -> string {return os.get_env(k, context.allocator)}
 
 Request :: struct {
-	cmd, cwd, sender, id, turn, message, parent, source, mode, option, ticket: string,
-	objective, decisions, artifacts, open:                                     string,
-	limit, timeout:                                                            int,
-	args, environment:                                                         []string,
+	cmd, cwd, sender, id, turn:            string,
+	message, parent, source, key:          string,
+	mode, option, ticket:                  string,
+	objective, decisions, artifacts, open: string,
+	limit, timeout:                        int,
+	args, environment:                     []string,
 }
 
 machine: bool
@@ -79,26 +85,37 @@ parse :: proc(args: []string) -> (r: Request) {
 	r.limit = 1
 	take :: proc(a: ^[]string) -> string {
 		if len(a^) == 0 {die("missing argument, see pai --help")}
-		s := a^[0]; a^ = a^[1:]; return s
+		s := a^[0]
+		a^ = a^[1:]
+		return s
 	}
 	if r.cmd == "send" || r.cmd == "read" || r.cmd == "stop" {
 		r.id, r.turn = ref_parts(take(&a))
+		if r.id == "" ||
+		   (r.turn == "" && strings.contains(args[1], ":")) {die("invalid session reference")}
 		if r.cmd == "send" && r.turn != "" {die("send takes a session ID")}
 	}
 	refs: [dynamic]string
 	for len(a) > 0 {
 		flag := take(&a)
-		if flag == "--json" {machine = true; continue}
+		if flag == "--json" {
+			machine = true
+			continue
+		}
 		if (r.cmd == "new" || r.cmd == "read") && flag != "--" {
 			switch flag {
 			case "--objective":
-				r.objective = take(&a); continue
+				r.objective = take(&a)
+				continue
 			case "--artifacts":
-				r.artifacts = take(&a); continue
+				r.artifacts = take(&a)
+				continue
 			case "--open":
-				r.open = take(&a); continue
+				r.open = take(&a)
+				continue
 			case "--decisions":
-				r.decisions = take(&a); continue
+				r.decisions = take(&a)
+				continue
 			}
 		}
 		switch r.cmd {
@@ -109,15 +126,22 @@ parse :: proc(args: []string) -> (r: Request) {
 			case "--from":
 				r.source = take(&a)
 			case "--":
-				r.args = a; a = nil
+				r.args = a
+				a = nil
 			case:
 				die("use pai new -- PROGRAM [ARG ...]")
 			}
 		case "send":
 			if r.message != "" || r.mode != "" {die("quote the message as one argument")}
 			switch flag {
+			case "--key":
+				if r.key != "" {die("duplicate key")}
+				r.key = take(&a)
+				if len(r.key) < 1 || len(r.key) > 128 {die("key must be 1..128 bytes")}
 			case "--select":
-				r.mode = flag; r.ticket = take(&a); r.option = take(&a)
+				r.mode = flag
+				r.ticket = take(&a)
+				r.option = take(&a)
 			case "--resume":
 				r.mode = flag
 			case "-":
@@ -131,8 +155,13 @@ parse :: proc(args: []string) -> (r: Request) {
 				}
 				r.message = string(buf[:n])
 			case:
-				if flag ==
-				   "--" {r.message = take(&a)} else if strings.has_prefix(flag, "--") {die("unknown send option")} else {r.message = flag}
+				if flag == "--" {
+					r.message = take(&a)
+				} else if strings.has_prefix(flag, "--") {
+					die("unknown send option")
+				} else {
+					r.message = flag
+				}
 			}
 		case "wait":
 			if flag == "--timeout" {
@@ -148,7 +177,8 @@ parse :: proc(args: []string) -> (r: Request) {
 					   flag == "--events" ||
 					   flag == "--packet") {r.mode = flag} else {die("invalid read option")}
 		case "stop":
-			if flag != "--close" || r.turn != "" {die("invalid stop option")}; r.mode = flag
+			if flag != "--close" || r.turn != "" {die("invalid stop option")}
+			r.mode = flag
 		case:
 			die("unexpected argument")
 		}
@@ -161,9 +191,19 @@ parse :: proc(args: []string) -> (r: Request) {
 		if len(r.args) == 0 {die("use pai new -- PROGRAM [ARG ...]")}
 		r.args[0] = resolve(r.args[0])
 		if r.parent == "" {r.parent = r.sender}
+		if r.source != "" {
+			_, turn := ref_parts(r.source)
+			if num(turn) < 1 {die("--from requires an explicit ID:TURN")}
+		}
 	case "send":
+		if r.mode != "" && r.key != "" {die("--key requires a message")}
 		if r.mode == "" &&
-		   (len(r.message) == 0 || len(r.message) > 65536) {die("message must be 1..65536 bytes")}
+		   (len(r.message) == 0 ||
+				   len(r.message) > 65536 ||
+				   !utf8.valid_string(r.message) ||
+				   strings.contains(r.message, "\x00")) {
+			die("message must be 1..65536 bytes of UTF-8 text without NUL")
+		}
 	case "wait":
 		if len(refs) < 1 || len(refs) > 64 {die("wait needs 1..64 turn references")}
 		r.args = refs[:]
@@ -173,21 +213,29 @@ parse :: proc(args: []string) -> (r: Request) {
 	}
 	if r.cmd == "new" || r.mode == "--resume" {
 		r.environment = os.environ(context.allocator) or_else nil
+		if r.environment == nil {die("unable to read process environment")}
 	}
 	return
 }
 
 render :: proc(cmd: string, data: Obj, code: int) {
 	if code != 0 {
-		if str(data["error"]) !=
-		   "" {fmt.eprintln("pai:", str(data["error"]))} else {fmt.eprintln(encode(data))}
+		if msg := str(data["error"]); msg != "" {
+			fmt.eprintln("pai:", msg)
+		} else {
+			fmt.eprintln(encode(data))
+		}
 		return
 	}
 	switch cmd {
 	case "new":
 		fmt.println(str(data["id"]))
 	case "send", "stop":
-		fmt.println(str(data["ref"]) if str(data["ref"]) != "" else str(data["status"]))
+		if ref := str(data["ref"]); ref != "" && !("native" in data) {
+			fmt.println(ref)
+		} else {
+			fmt.println(str(data["status"]))
+		}
 	case "wait":
 		fmt.println(str(data["ref"]), str(data["status"]), str(data["reason"]))
 	case "ls":
@@ -231,12 +279,25 @@ start :: proc(exe: string) -> p.FD {
 	if fd := connect(); fd >= 0 {return fd}
 	argv := [3]cstring{cs(exe), "--daemon", nil}
 	empty := [1]cstring{nil}
+	inherited: [dynamic]p.FD
+	if d := p.opendir("/dev/fd"); d != nil {
+		for e := p.readdir(d); e != nil; e = p.readdir(d) {
+			n := num(string(cstring(&e.d_name[0])))
+			if n > 2 {append(&inherited, p.FD(n))}
+		}
+		p.closedir(d)
+	} else {
+		limit := p.FD(p.sysconf(._OPEN_MAX))
+		for i: p.FD = 3; i < limit; i += 1 {append(&inherited, i)}
+	}
 	pid := p.fork()
 	if pid == 0 {
 		p.setsid()
 		null := p.open("/dev/null", {.RDWR})
 		for i: p.FD = 0; i < 3; i += 1 {p.dup2(null, i)}
-		p.close(null)
+		if null > 2 {p.close(null)}
+		// Discard unrelated descriptors inherited from the invoking process.
+		for fd in inherited {p.close(fd)}
 		p.execve(argv[0], raw_data(argv[:]), raw_data(empty[:]))
 		p._exit(1)
 	}
@@ -252,10 +313,20 @@ main :: proc() {
 	context.allocator = context.temp_allocator
 	p.signal(.SIGPIPE, auto_cast p.SIG_IGN)
 	args := os.args[1:]
-	if len(args) > 0 && args[0] == "--json" {machine = true; args = args[1:]}
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {fmt.println(HELP); return}
-	if args[0] == "--version" {fmt.println(encode(Row{"version" = VERSION})); return}
-	if args[0] == "--daemon" {serve(); return}
+	if len(args) > 0 && args[0] == "--json" {
+		machine = true
+		args = args[1:]
+	}
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		fmt.println(HELP)
+		return
+	}
+	if args[0] == "--version" {fmt.println(encode(Row{"version" = VERSION}))
+		return}
+	if args[0] == "--daemon" {
+		serve()
+		return
+	}
 	r := parse(args)
 	exe := os.get_executable_path(context.allocator) or_else ""
 	home := env("PAI_HOME")
@@ -271,8 +342,9 @@ main :: proc() {
 	   p.chdir(cs(home)) != .OK {
 		die("expected private state directory (0700) owned by current user")
 	}
-	fd := start(exe)
 	wire := cat(encode(r), "\n")
+	if len(wire) > 4 * 1024 * 1024 {die("request too large")}
+	fd := start(exe)
 	for len(wire) > 0 {
 		n := p.write(fd, raw_data(wire), c.size_t(len(wire)))
 		if n <= 0 {die("IPC write failed, verify with ls and read before retrying", 1)}

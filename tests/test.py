@@ -86,6 +86,10 @@ def run():
     print("parallel workers, serialization, cancellation and workspace checks passed")
 
     with ThreadPoolExecutor(8) as pool:
+        dedup = list(pool.map(lambda _: call("send", a, "--key", "task-1", "one")["ref"], range(8)))
+        assert len(set(dedup)) == 1
+        wait(dedup[0])
+        call("send", a, "--key", "task-1", "different", code=2)
         refs = list(pool.map(lambda n: send(a, str(n)), range(24)))
         list(pool.map(wait, refs))
         for n, result in enumerate(pool.map(read, refs)):
@@ -94,12 +98,20 @@ def run():
     assert len(ev) == 50
     assert len({r["seq"] for r in ev}) == 50
     assert wait(send(a, "fail"), 5)["status"] == "failed"
+    probe = send(a, "probe")
+    wait(probe)
+    assert read(probe)["result"] == "client refused"
+    blocked = send(b, "revoke")
+    stale = send(b, "/echo expired")
+    call("stop", blocked)
+    assert wait(stale, 5)["reason"] == "command no longer available"
     assert wait(send(a, "limited"), 5)["status"] == "incomplete"
     for opt in ("reject_once", "allow_once", "cancel"):
         perm = send(a, "permission")
         blocked = send(a, "blocked")
         req = wait(blocked, 6)
         assert req["request"]["toolCall"]["title"] == "Check file"
+        assert req["ref"] == perm
         ticket = req["ticket"]
         call("send", a, "--select", ticket, "allow_always", code=1)
         call("send", a, "--select", ticket, "allow_once", code=1, sender=b)
@@ -114,14 +126,17 @@ def run():
         wait(blocked)
     print("concurrent submissions, partial results and permission checks passed")
 
-    src = send(a, "-", stdin="派" * 3000)
+    call("send", a, "-", stdin="invalid\x00message", code=2)
+    src = send(a, "-", stdin="派" * 21000)
     wait(src)
     fields = ["--objective", "review", "--decisions", "odin", "--artifacts", "main.odin", "--open", "verify"]
     packet = call("read", src, "--packet", *fields)
     assert packet["truncated"] and "PRIVATE" not in str(packet)
     assert packet["source"] == src and packet["workspace"] == str(project.resolve())
     assert len(json.dumps(packet, ensure_ascii=False).encode()) < 12288
-    dst = new("", "--from", src, *fields)
+    handoff = call("new", "--from", src, *fields, "--", sys.executable, agent)
+    dst = handoff["id"]
+    assert handoff["ref"].startswith(dst + ":")
     wait(dst)
     assert json.loads(read(dst)["prompt"]) == packet
     call("new", "--from", src, "--", sys.executable, agent, cwd=root, code=3)
@@ -144,10 +159,11 @@ def run():
         assert wait(send(b, text), 5)["status"] == "uncertain"
         call("send", b, "--resume")
     before = call("read", a)["native"]
-    old = send(a, "hold")
+    old = call("send", a, "--key", "pending", "hold")["ref"]
     later = send(a, "not yet")
     kill()
     assert wait(old, 5)["status"] == "uncertain"
+    assert call("send", a, "--key", "pending", "hold")["ref"] == old
     assert read(later)["status"] == "queued"
     wait(later, 5)
     call("send", a, "unsafe retry", code=1)

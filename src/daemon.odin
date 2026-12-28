@@ -49,8 +49,10 @@ ms :: proc() -> int {return int(time.tick_since(start_tick) / time.Millisecond)}
 keep :: proc(s: string) -> string {return strings.clone(s, heap)}
 
 configure :: proc(fd: p.FD) {
-	assert(p.fcntl(fd, .SETFD, c.int(p.FD_CLOEXEC)) == 0)
-	assert(p.fcntl(fd, .SETFL, c.int(p.O_NONBLOCK)) == 0)
+	if p.fcntl(fd, .SETFD, c.int(p.FD_CLOEXEC)) != 0 ||
+	   p.fcntl(fd, .SETFL, c.int(p.O_NONBLOCK)) != 0 {
+		panic("cannot configure socket")
+	}
 }
 
 attach :: proc(fd: p.FD) -> ^Peer {
@@ -135,7 +137,10 @@ launch :: proc(s: Row, environment: []string) -> ^Peer {
 		p._exit(127)
 	}
 	p.close(fds[1])
-	if pid < 0 {p.close(fds[0]); return nil}
+	if pid < 0 {
+		p.close(fds[0])
+		return nil
+	}
 	p.setpgid(pid, pid)
 	x := attach(fds[0])
 	x.pid = pid
@@ -164,22 +169,37 @@ transient :: proc() -> bool {
 io_ready :: proc(x: ^Peer, events: p.Poll_Event) {
 	if .OUT in events && len(x.output) > 0 {
 		n := p.write(x.fd, raw_data(x.output[:]), c.size_t(len(x.output)))
-		if n < 0 && !transient() {disconnect(x, "write failed"); return}
+		if n < 0 && !transient() {
+			disconnect(x, "write failed")
+			return
+		}
 		if n > 0 {
 			copy(x.output[:], x.output[n:])
 			resize(&x.output, len(x.output) - int(n))
-			if len(x.output) == 0 && x.phase == .Reply {x.phase = .Dead; return}
+			if len(x.output) == 0 && x.phase == .Reply {
+				x.phase = .Dead
+				return
+			}
 		}
 	}
 	if events & {.IN, .HUP, .ERR, .NVAL} == {} {return}
 	buf: [16384]byte
 	n := p.read(x.fd, &buf[0], len(buf))
 	if n < 0 && transient() {return}
-	if n <= 0 {disconnect(x, "ACP subprocess disconnected"); return}
-	if x.phase == .Waiting || x.phase == .Reply {x.phase = .Dead; return}
+	if n <= 0 {
+		disconnect(x, "ACP subprocess disconnected")
+		return
+	}
+	if x.phase == .Waiting || x.phase == .Reply {
+		x.phase = .Dead
+		return
+	}
 	start := len(x.input)
 	append(&x.input, ..buf[:n])
-	if len(x.input) > 4 * 1024 * 1024 {disconnect(x, "oversized frame"); return}
+	if len(x.input) > 4 * 1024 * 1024 {
+		disconnect(x, "oversized frame")
+		return
+	}
 	consumed := 0
 	for b, i in x.input[start:] {
 		if b != '\n' {continue}
@@ -188,12 +208,18 @@ io_ready :: proc(x: ^Peer, events: p.Poll_Event) {
 		consumed = end + 1
 		if x.phase == .Client {
 			r: Request
-			if json.unmarshal_string(line, &r, .JSON) !=
-			   nil {fail(x, "invalid request", 2)} else {handle(x, r)}
-			delete(x.input); x.input = nil
+			if json.unmarshal_string(line, &r, .JSON) != nil {
+				fail(x, "invalid request", 2)
+			} else {
+				handle(x, r)
+			}
+			delete(x.input)
+			x.input = nil
 			return
 		}
 		if len(line) > 0 {receive(x, obj(decode(line)))}
+		if len(x.output) > 4 * 1024 * 1024 &&
+		   x.phase != .Dead {disconnect(x, "ACP write backlog exceeded")}
 		if x.phase == .Dead {return}
 	}
 	if consumed > 0 {
@@ -212,7 +238,7 @@ serve :: proc() {
 	p.umask(p.S_IRWXG + p.S_IRWXO)
 	lock := p.open("daemon.lock", {.RDWR, .CREAT}, p.mode_t{.IRUSR, .IWUSR})
 	if lock < 0 || flock(lock, 2 | 4) != 0 {return} 	// LOCK_EX | LOCK_NB
-	p.fcntl(lock, .SETFD, c.int(p.FD_CLOEXEC))
+	if p.fcntl(lock, .SETFD, c.int(p.FD_CLOEXEC)) != 0 {return}
 	p.ftruncate(lock, 0)
 	id := dec(int(p.getpid()))
 	p.write(lock, raw_data(id), c.size_t(len(id)))
@@ -234,7 +260,10 @@ serve :: proc() {
 			for x in peers {if x.phase == .Waiting {wake(x)}}
 		}
 		for i := len(peers) - 1; i >= 0; i -= 1 {
-			if peers[i].phase == .Dead {drop(peers[i]); unordered_remove(&peers, i)}
+			if peers[i].phase == .Dead {
+				drop(peers[i])
+				unordered_remove(&peers, i)
+			}
 		}
 		fds := make([]p.pollfd, len(peers) + 1)
 		fds[0] = {
@@ -263,8 +292,11 @@ serve :: proc() {
 			if x.phase == .Dead {continue}
 			if f.revents != {} {io_ready(x, f.revents)}
 			if x.phase != .Dead && x.deadline != 0 && ms() >= x.deadline {
-				if x.phase ==
-				   .Waiting {fail(x, "wait timed out", 4)} else {disconnect(x, "ACP deadline expired")}
+				if x.phase == .Waiting {
+					fail(x, "wait timed out", 4)
+				} else {
+					disconnect(x, "ACP deadline expired")
+				}
 			}
 		}
 		if .IN in fds[0].revents {
