@@ -10,6 +10,10 @@ mode = sys.argv[1] if len(sys.argv) > 1 else ""
 session = "native-" + os.environ["PAI_SESSION"]
 active = None
 pending = False
+if mode == "independent":
+    os.set_blocking(0, False)
+    assert os.get_blocking(1)
+    os.set_blocking(0, True)
 if mode == "stuck":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
@@ -61,6 +65,10 @@ for line in sys.stdin:
                              "agentCapabilities": {"loadSession": mode != "fresh"}})
     elif op in ("session/new", "session/load"):
         assert params["cwd"] == os.getcwd() and params["mcpServers"] == []
+        if mode == "unopened":
+            Path("unopened").write_text(os.environ["PAI_SESSION"])
+            assert not sys.stdin.readline()  # Daemon interrupted during setup.
+            break
         config = {"configOptions": options()} if mode in ("options", "ignored") else {}
         if op == "session/load":
             assert mode != "fresh" and params["sessionId"] == session

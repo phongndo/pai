@@ -21,9 +21,10 @@ foreign sys {
 // Peers share transport, never protocol state. A nil state retires the
 // endpoint after the current poll batch, keeping all poll indices stable.
 Stream :: struct {
-	fd:            p.FD,
-	input, output: [dynamic]byte,
-	sent:          int,
+	fd, writer:       p.FD,
+	slot, write_slot: int,
+	input, output:    [dynamic]byte,
+	sent:             int,
 }
 Reading :: struct {
 	deadline: int,
@@ -168,6 +169,7 @@ configure :: proc(fd: p.FD) {
 attach :: proc(io: ^Stream, fd: p.FD) {
 	configure(fd)
 	io.fd = fd
+	io.writer = fd
 	io.input.allocator = heap
 	io.output.allocator = heap
 }
@@ -251,27 +253,38 @@ launch :: proc(s: Row, environment: []string) -> ^Agent {
 	}
 	append(&envp, cs(cat("PAI_SESSION=", s["id"])), cs(cat("PAI_PARENT=", s["parent"])), nil)
 	cwd := cs(s["cwd"])
-	fds: [2]p.FD
-	if p.socketpair(.UNIX, .STREAM, .IP, &fds) != .OK {return nil}
+	// Native programs can change stdin flags without changing stdout.
+	input, output: [2]p.FD
+	if p.pipe(&input) != .OK {return nil}
+	if p.pipe(&output) != .OK {
+		for fd in input {p.close(fd)}
+		return nil
+	}
 	pid := p.fork()
 	if pid == 0 {
 		p.setpgid(0, 0)
 		p.signal(.SIGPIPE, auto_cast p.SIG_DFL)
 		p.signal(.SIGTERM, auto_cast p.SIG_DFL)
-		p.close(fds[0])
-		if p.chdir(cwd) != .OK || p.dup2(fds[1], 0) < 0 || p.dup2(fds[1], 1) < 0 {p._exit(126)}
-		p.close(fds[1])
+		if p.chdir(cwd) != .OK ||
+		   p.dup2(input[0], 0) < 0 ||
+		   p.dup2(output[1], 1) < 0 {p._exit(126)}
+		for fd in input {p.close(fd)}
+		for fd in output {p.close(fd)}
 		p.execve(argv[0], raw_data(argv[:]), raw_data(envp[:]))
 		p._exit(127)
 	}
-	p.close(fds[1])
+	p.close(input[0])
+	p.close(output[1])
 	if pid < 0 {
-		p.close(fds[0])
+		p.close(input[1])
+		p.close(output[0])
 		return nil
 	}
 	p.setpgid(pid, pid)
 	x := new(Agent, heap)
-	attach(&x.io, fds[0])
+	attach(&x.io, output[0])
+	configure(input[1])
+	x.writer = input[1]
 	append(&peers, x)
 	x.pid = pid
 	x.sid = keep(s["id"])
@@ -298,7 +311,7 @@ transient :: proc() -> bool {
 // retain a large message in an idle connection.
 flush :: proc(peer: Peer, io: ^Stream) {
 	bytes := io.output[io.sent:]
-	n := p.write(io.fd, raw_data(bytes), c.size_t(len(bytes)))
+	n := p.write(io.writer, raw_data(bytes), c.size_t(len(bytes)))
 	if n < 0 {
 		if !transient() {disconnect(peer, "write failed")}
 		return
@@ -419,7 +432,7 @@ serve :: proc() {
 	for {
 		// Compact live peers and rebuild poll slots together. A reply may
 		// release a waiter but cannot add a peer during this pass.
-		resize(&fds, len(peers) + 2)
+		resize(&fds, 2)
 		fds[1] = {
 			fd     = termination[0],
 			events = {.IN},
@@ -448,17 +461,22 @@ serve :: proc() {
 			}
 			live += 1
 			io := stream(peer)
-			fds[live + 1] = {
-				fd     = io.fd,
-				events = {.IN},
+			io.slot = len(fds)
+			io.write_slot = 0
+			append(&fds, p.pollfd{fd = io.fd, events = {.IN}})
+			if len(io.output) > 0 {
+				if io.writer == io.fd {
+					fds[io.slot].events += {.OUT}
+				} else {
+					io.write_slot = len(fds)
+					append(&fds, p.pollfd{fd = io.writer, events = {.OUT}})
+				}
 			}
-			if len(io.output) > 0 {fds[live + 1].events += {.OUT}}
 			if at > 0 {
 				left := max(0, at - now)
 				if delay < 0 || left < delay {delay = left}
 			}
 		}
-		resize(&fds, live + 2)
 		dirty = nil
 		free_all(context.temp_allocator)
 		if p.poll(raw_data(fds[:]), p.nfds_t(len(fds)), c.int(delay)) < 0 {
@@ -471,9 +489,13 @@ serve :: proc() {
 			shutdown()
 			return
 		}
-		for f, i in fds[2:] {
+		for i in 0 ..< live {
 			peer := peers[i]
-			if f.revents != {} && deadline(peer) >= 0 {io_ready(peer, f.revents)}
+			if deadline(peer) < 0 {continue}
+			io := stream(peer)
+			events := fds[io.slot].revents
+			if io.write_slot != 0 && fds[io.write_slot].revents != {} {events += {.OUT}}
+			if events != {} {io_ready(peer, events)}
 			if at := deadline(peer); at > 0 && now >= at {
 				if c, ok := peer.(^Client); ok {
 					if _, waiting := c.state.(Waiting); waiting {

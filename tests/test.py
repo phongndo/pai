@@ -170,7 +170,7 @@ def run():
     with ThreadPoolExecutor(8) as pool:
         assert all(r == {"sessions": []} for r in pool.map(lambda _: call("ls"), range(12)))
     assert state.stat().st_mode & 0o077 == 0
-    a = new()
+    a = new("independent")
     b = new("", "--parent", a)
     assert call("ls")["sessions"][0]["parent"] == a
     assert call("ls", cwd=root)["sessions"] == []
@@ -354,7 +354,19 @@ def run():
     silent = new("silent")
     send(silent, "hold")
     blocked = send(silent, "/echo retained")
-    kill()
+    with ThreadPoolExecutor(1) as pool:
+        opening = pool.submit(call, "new", "--from", src, "--", sys.executable,
+                              agent, "unopened", code=1)
+        for _ in range(300):
+            if (project / "unopened").exists() and (project / "unopened").stat().st_size:
+                break
+            time.sleep(.01)
+        unopened = (project / "unopened").read_text()
+        stranded = read(unopened)["ref"]
+        kill()
+        assert "disconnected" in opening.result()["error"]
+    assert wait(stranded, 5)["status"] == "failed"
+    assert read(stranded)["reason"] == "daemon restarted"
     assert wait(old, 5)["status"] == "uncertain"
     assert call("send", a, "--key", "pending", "hold")["ref"] == old
     assert read(later)["status"] == "queued"

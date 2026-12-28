@@ -42,6 +42,7 @@ closing :: proc(id: string) -> bool {
 // A clean release sends EOF first. Faulted transports have already lost
 // their protocol state and must stop before any more work is attempted.
 retire :: proc(x: ^Agent, graceful: bool) {
+	p.close(x.writer)
 	p.close(x.fd)
 	x.fd = -1
 	x.state = nil

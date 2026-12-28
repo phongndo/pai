@@ -8,11 +8,23 @@
 let
   # Pai needs the SQL engine and WAL, without Nixpkgs' optional FTS,
   # geospatial or other extensions. Keep secure deletion enabled.
-  smallSQLite = sqlite.overrideAttrs (old: {
-    env = old.env // {
-      NIX_CFLAGS_COMPILE = "-Os -ffunction-sections -fdata-sections -DSQLITE_SECURE_DELETE -DSQLITE_OMIT_LOAD_EXTENSION";
-    };
-  });
+  smallSQLite = sqlite.overrideAttrs (
+    old:
+    let
+      # Remove only the optional features we measured. Preserve other
+      # compiler flags, including defaults added by future nixpkgs updates.
+      optional = lib.splitString " " "COLUMN_METADATA DBSTAT_VTAB JSON1 FTS3 FTS3_PARENTHESIS FTS3_TOKENIZER FTS4 FTS5 GEOPOLY MATH_FUNCTIONS PERCENTILE PREUPDATE_HOOK RBU RTREE SESSION STMT_SCANSTATUS UNLOCK_NOTIFY";
+      excluded = [ "-DSQLITE_SOUNDEX" ] ++ map (name: "-DSQLITE_ENABLE_${name}") optional;
+      flags = lib.splitString " " (old.env.NIX_CFLAGS_COMPILE or "");
+    in
+    {
+      env = old.env // {
+        NIX_CFLAGS_COMPILE =
+          lib.concatStringsSep " " (lib.subtractLists excluded flags)
+          + " -Os -ffunction-sections -fdata-sections -DSQLITE_OMIT_LOAD_EXTENSION";
+      };
+    }
+  );
 in
 stdenv.mkDerivation {
   pname = "pai";
