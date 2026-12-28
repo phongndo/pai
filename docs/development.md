@@ -122,3 +122,15 @@ successful main CI run at the exact commit, checks its archives, prepares
 the npm bundle and formula, attests the files, and publishes a GitHub release.
 A retry can finish an unpublished draft for that commit. Published releases
 are immutable to the workflow.
+
+After publication, verify the attested release manifest and pin it on main.
+
+```sh
+gh release download vX.Y.Z --pattern release.json --dir nix --clobber
+gh attestation verify nix/release.json --repo phongndo/pai --signer-workflow phongndo/pai/.github/workflows/release.yml --source-ref refs/heads/main
+nix build .#pai-bin --no-link
+```
+
+Review the version and hashes, then commit `nix/release.json`. The flake's
+default package builds this checkout. The overlay exposes `pkgs.pai`
+for the pinned binary and `pkgs.pai-source` for the checkout.

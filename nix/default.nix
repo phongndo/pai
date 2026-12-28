@@ -26,13 +26,23 @@ let
       );
 
   testPython = pkgs: pkgs.python3.withPackages (p: [ p.jsonschema ]);
+  hasRelease = builtins.pathExists ./release.json;
+  binary = pkgs: pkgs.callPackage ./binary.nix { };
   package = pkgs: pkgs.callPackage ./package.nix { };
 in
 {
-  packages = each (pkgs: {
-    default = package pkgs;
-    pai = package pkgs;
-  });
+  overlays.default = final: _prev: {
+    pai = if hasRelease then binary final else package final;
+    pai-source = package final;
+  };
+  packages = each (
+    pkgs:
+    {
+      default = package pkgs;
+      pai = package pkgs;
+    }
+    // nixpkgs.lib.optionalAttrs hasRelease { pai-bin = binary pkgs; }
+  );
   checks = each (pkgs: {
     build = package pkgs;
     tests =
