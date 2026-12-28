@@ -141,5 +141,5 @@ ordering, permission races, installer conflicts, observer routing, recovery
 and callback attempts. [Scale tests](tests/scale.py) kill the daemon with
 100 active and 100 queued turns and check every receipt on reload.
 [Observer smoke tests](tests/observers.py) exercise installed CLIs without
-model prompts. See the [validation notes](README.md#live-checks-on-macos)
+model prompts. See the [validation notes](docs/support.md#live-checks-on-macos)
 for coverage that required a real login.
