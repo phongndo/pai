@@ -83,8 +83,9 @@ Other targets can succeed. Repeating an install is safe.
 The default XDG config root is `~/.config`. Keep `pai` on a trusted PATH
 visible to the harness and restart the harness after setup. Some harnesses
 also scan other tools' skill directories. Pai updates or removes only
-checksum-marked copies of its [skill](skills/pai/SKILL.md). It merges its own
-entries into strict JSON, preserving unrelated settings. Duplicate keys,
+checksum-marked copies of its [skill](skills/pai/SKILL.md) and Pi extension.
+For upgrades, Pai also recognizes the exact original 0.5.0 Pi extension.
+It merges its own entries into strict JSON, preserving unrelated settings. Duplicate keys,
 unsupported config formats, symlinks below HOME, unsafe permissions and
 modified observer entries can cause a conflict. Review the files before
 retrying. Uninstall leaves unrelated files, directories and Pai history intact.
@@ -98,9 +99,13 @@ pai --json wait --project --event native.stopped --after 0 --timeout 60
 
 A user-launched harness can report `native.started`, `native.stopped`,
 `native.compacted` and `native.ended` where available. The observer ignores
-Pai-managed processes, mismatched working directories, missing IDs and
-payloads over 64 KiB. It sends a directory-scoped hash of the native ID,
-the harness and the event to Pai. Prompts, answers and transcripts stay out
+Pai-managed processes, missing IDs, malformed input and payloads over 4 MiB.
+The working directory must match the reported workspace. Antigravity can
+also run hooks from that workspace's `.agents` directory or the user's
+`~/.gemini/config` directory when `workspacePaths` confirms the reported
+workspace. Pai records the event under the workspace in either case.
+The observer sends a directory-scoped hash of the native ID, the harness
+and the event to Pai. Prompts, answers and transcripts stay out
 of this channel. The observer emits no model-facing text. It can start the
 local daemon on the first event.
 
@@ -436,9 +441,11 @@ submits a task during creation. Keep secrets out of labels.
 
 `ls --children` and `ls --siblings` default to the calling `PAI_SESSION`.
 Supply the reference session explicitly from an outside shell. A managed
-agent must create children under itself. Pai rejects active turn waits
-that would close a dependency cycle when every candidate depends on the
-caller. Use timeouts on external dependencies and event subscriptions.
+agent must create children under itself. Pai returns `wait_cycle` when
+a managed turn wait would leave the group with no independent way to finish.
+For example, if A waits for B or C and B waits for A, C cannot also wait
+solely for A. Return a partial result or wait for an independent worker.
+Use timeouts on external dependencies and event subscriptions.
 
 Submit independent work to different sessions. A second message to a busy session
 queues behind the first. To collect results as they arrive, pass several turn
@@ -543,7 +550,7 @@ Write any report to a chosen file.
   to prevent accidental recursion. This is a cooperative guard.
 - Up to 64 registrations share four asynchronous process slots, one run
   per registration at a time. The default timeout is 10 seconds, configurable
-  from 1 to 300. With no registrations the daemon installs no hook trigger
+  from 1 to 300. With no registrations the daemon installs no event trigger
   and runs no hook timer.
 - SQLite queues metadata with the event. The daemon commits an attempt
   before starting a script. Exit failures and timeouts advance the queue.
@@ -722,49 +729,26 @@ a reviewed summary to `pai send ID -`. No hidden reasoning or provider state is 
 
 ## Runtime invariants
 
-The [driver dispatcher](src/native.odin) shares one durable mailbox and turn
-state machine across protocols. [Codex](src/codex.odin) correlates native thread
-and turn IDs and completes on `turn/completed`. [Claude](src/claude.odin) checks
-the result session ID, subtype, error flag and stop reason. [Pi](src/pi.odin)
-waits for both acceptance and `agent_settled`, since retries can follow
-`agent_end`. A prompt consumed by a Pi extension is marked incomplete. No driver
-records hidden reasoning, tool inputs or raw configuration in event history.
+The [state machine map](STATE-MACHINES.md) traces each transition, its
+owner, what survives a restart and how to handle an ambiguous result.
+It includes the [wait-any deadlock example](STATE-MACHINES.md#how-wait-any-avoids-deadlock)
+and the [different completion signals](STATE-MACHINES.md#inside-one-live-worker)
+used by each driver.
 
-The [ACP setup path](src/opening.odin) offers protocol 2 and accepts 1 or 2.
-Pai implements a text-session subset. V1 uses the prompt reply's stop reason.
-In [v2](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle), the reply
-acknowledges insertion. [Pai](src/foreground.odin) matches its message ID to the
-user update and waits for foreground activity to end before releasing the next
-turn. The reply can arrive last. An idle snapshot alone cannot complete work.
-An idle transition without a stop reason produces `incomplete`. Ambiguous
-identity or lost transport leaves dispatched work `uncertain`. Pai declines to
-attach to unrelated foreground work. It does not implement detached tasks,
-full transcript replay, interactive login or multimodal input.
-
-[`main.odin`](src/main.odin) initializes the process and picks the CLI or daemon.
-The [CLI](src/cli.odin) sends one [request](src/ipc.odin) per connection. The
-[daemon](src/daemon.odin) owns the poll loop, child processes and one SQLite
-connection. The Unix socket can queue connections while the daemon recovers.
-No requests run before recovery commits.
-
-| State machine | Legal transitions and ownership |
-| --- | --- |
-| CLI connection | Reading → writing → closed, optionally waiting for startup, release, command discovery, events or a turn. A timeout ends the wait only. A disconnected caller cannot withdraw accepted work. |
-| ACP connection | Initializing → opening (new or resume) → idle → running → idle. Running may pass through cancelling. Setup includes model negotiation. Reload can pause at a queued command until discovery. A lost connection retires the adapter. Setup has 60 s in total. V2 allows 60 s after activity ends to reconcile insertion. Cancellation has 5 s. Only running and cancelling carry a turn and its answer. |
-| Session | Starting → ready or failed. A ready session can go offline. Only an explicit resume of a loadable native ID can move it back to starting. Failed reloads leave the original ID offline. Active status comes from the turn and outstanding tickets. |
-| Submission | Creation, prompts, compactions and notifications accept retry keys. Matching receipts recover the original IDs after a crash. Steering, ticket replies and resume never replay automatically. |
-| Steering | One request at a time on an acknowledged Codex prompt. The matching native reply confirms or rejects it. A missing or mismatched acknowledgement leaves the request uncertain. |
-| Turn | Queued → running, withdrawn (cancelled) or failed on startup failure or command revocation. Running → cancelling or terminal. Both running and cancelling can finish as done, failed, incomplete, cancelled or uncertain. A cancellation request can race a normal completion. Terminal states have no outgoing edges. |
-| Ticket | A live request gets one permission or question ticket. Only an offered one-time option can resolve a permission. Answers must match the ordered question list. Cancellation answers pending requests, and completion, transport loss or restart expires tickets. Duplicate live RPC IDs disconnect that adapter. |
-| Handoff | A specific completed turn → a bounded packet → a new mailbox's first queued turn. A native reload keeps the original mailbox. Replay chunks cannot enter a live answer during loading. |
-
-[SQLite](src/store.odin) enforces legal turn transitions and a unique active turn
-per mailbox. The [dispatcher](src/acp.odin) claims the next eligible FIFO entry
-in the same transaction that submitted work or freed the worker. It commits
-**before** writing the prompt. On restart it marks interrupted work uncertain
-and keeps queued entries intact for established sessions. A worker that stalls
-holds its own mailbox.
-Closed mailboxes have no adapter process or poll slot.
+- [`main.odin`](src/main.odin) selects the CLI or daemon. The daemon owns one
+  poll loop and one SQLite writer. The socket queues connections during
+  recovery. Request processing begins after the recovery transaction commits.
+- Every driver uses the same [FIFO dispatcher](src/acp.odin). SQLite allows
+  one active turn per mailbox. Dispatch commits before writing a prompt.
+  A stalled worker holds its own mailbox. A closed session has no process
+  or poll slot.
+- [ACP v2 insertion](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle)
+  acknowledges delivery. Pai checks message identity and waits for foreground
+  activity to end. An initial idle snapshot cannot complete a turn. Pai
+  implements a text-session subset and declines unrelated foreground work,
+  detached tasks and full transcript replay.
+- The [store](src/store.odin) rejects illegal turn transitions, out-of-order
+  callback claims and attempts to run an uncertain callback again.
 
 The loop uses nonblocking sockets, independent pipes for adapter input and output,
 bounded accept batches, reusable poll storage and cached statements with their
@@ -786,7 +770,7 @@ odinfmt src -w
 nixfmt flake.nix nix/*.nix
 nix build
 nix flake check
-python3 tests/bench.py result/bin/pai
+python3 tests/bench.py result/bin/pai --scale
 python3 tests/bench.py result/bin/pai --memory
 python3 tests/observers.py result/bin/pai  # optional installed CLIs, no model prompts
 python3 tests/scale.py result/bin/pai  # opt-in, 100 real mock processes
@@ -808,14 +792,28 @@ for all four systems. Native Linux ARM64 execution remains unverified.
 
 ### Live checks on macOS
 
+**0.5.1** fixed an issue found by running Antigravity 1.6.4 with real
+[workspace hooks](https://antigravity.google/docs/hooks/?tab=cli) and the
+[skill](https://antigravity.google/docs/skills?tab=cli). The test installed
+into a temporary home and placed the generated files unchanged in a temporary
+workspace's `.agents` directory. Using the existing native login, `/pai` read
+the skill example and ran `pai --json ls --external`. The event feed recorded
+`native.started` then `native.stopped` for one external identity. The user
+config directory is covered by fixtures. A clean home without a login could
+only verify installation and removal.
+
+Claude Code 2.1.337 and Pi 1.12.0 emitted real SessionStart events in temporary
+homes. Codex CLI 0.180.0 recognized four user hooks through `hooks/list` and
+reported them as untrusted. Trust was left unchanged. Grok, Copilot and FX
+observers have configuration and payload fixture coverage only. The installed
+FX 0.0.21 did not advertise hook management. Managed sessions use their
+drivers directly and need no observer.
+
 **0.5.0** opened the three native drivers and reproduced the empty
-session reload limitation. The passive observer test saw real SessionStart
-events from Claude Code 2.1.337 and Pi 1.12.0 in temporary homes. Codex CLI
-0.180.0 reported all four user hooks as untrusted through `hooks/list`.
-The test leaves trust unchanged. Antigravity, Grok, Copilot and FX observers
-were exercised with configuration and payload fixtures only. The installed
-FX 0.0.21 did not advertise hook management. No observer is required for
-managed work through the native or ACP drivers.
+session reload limitation. Two concurrent Antigravity repository reviews
+ran through ACP, each with one dispatch and one ordered `turn.completed`
+callback. Retrying a key returned the same receipt. Notifications did not
+start additional turns. The session IDs survived release and reload.
 
 **0.4.0** opened Codex, Claude Code and Pi on Apple Silicon. Each rejected a
 reload of an empty session. With a temporary local endpoint returning
@@ -879,6 +877,33 @@ release and reload, and the second turn recalled the random marker. The full
 repository review took 8 min 56 s. A five-minute wait expired while the turn
 continued. Tool events resumed after a long quiet interval. Wait on the original
 turn until it completes or reports a blocker, then inspect its result.
+
+### Pai 0.5.1 measurements
+
+Three runs per binary of `tests/bench.py --scale` on an Apple M4 Max,
+using local mock ACP workers and no registered callbacks. Each timing is
+the median of the three run medians. The baseline was `83f80219`.
+
+| Metric | 0.5.0 | 0.5.1 |
+| --- | ---: | ---: |
+| Executable bytes | 782,512 | 799,040 |
+| Idle daemon RSS, KiB | 4,144 | 4,176 |
+| Fresh executable `ls`, µs | 2,468 | 2,265 |
+| Socket `ls`, µs | 51 | 49 |
+| Socket send + wait + read, µs | 371 | 346 |
+| With 512 unrelated blocked waits, µs | 653 | 647 |
+| With 16 stalled workers, µs | 316 | 325 |
+| With those workers offline, µs | 326 | 316 |
+
+These runs measure ordinary caller latency. Cycle detection runs only
+when a managed turn would block on another turn. The 512-wait case
+measures the cost of scanning existing clients. Run-to-run variation
+overlaps for most timings.
+
+The 0.5.1 crash test recovered 100 blocked mock workers and verified all
+100 queued turns without duplicate dispatch in 0.96 s on Apple Silicon
+and 1.23 s on x86-64 Linux. Those times include reload and verification.
+The interrupted turns remained `uncertain`.
 
 ### Pai 0.5 measurements
 
