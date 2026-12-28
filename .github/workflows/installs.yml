@@ -1,0 +1,62 @@
+name: Install checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - nix/release.json
+      - .github/workflows/installs.yml
+
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned release and verify provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAI_NO_SETUP: "1"
+        run: |
+          version=$(jq -r .version nix/release.json)
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "URL=$url" >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 "$url/install.sh" -o "$RUNNER_TEMP/install.sh"
+          gh attestation verify "$RUNNER_TEMP/install.sh" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref refs/heads/main
+          sh "$RUNNER_TEMP/install.sh"
+          "$HOME/.local/bin/pai" --version | jq -e --arg v "$version" '.version == $v'
+      - name: Run the npm tarball from GitHub
+        run: |
+          npx -y --package="$URL/pai.tgz" pai --version | jq -e '.version == env.VERSION'
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          install: false
+          cache: false
+      - name: Install through mise
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise use -g "github:$GITHUB_REPOSITORY@$VERSION"
+          mise exec -- pai --version | jq -e '.version == env.VERSION'
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.6/install
+          install_sha256: 6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e
+          github_access_token: ${{ github.token }}
+      - name: Compare Nix and shell installs
+        run: |
+          nix build .#pai-bin
+          cmp result/bin/pai "$HOME/.local/bin/pai"
