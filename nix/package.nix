@@ -5,6 +5,15 @@
   glibc,
   lib,
 }:
+let
+  # Pai needs the SQL engine and WAL, without Nixpkgs' optional FTS,
+  # geospatial or other extensions. Keep secure deletion enabled.
+  smallSQLite = sqlite.overrideAttrs (old: {
+    env = old.env // {
+      NIX_CFLAGS_COMPILE = "-Os -ffunction-sections -fdata-sections -DSQLITE_SECURE_DELETE -DSQLITE_OMIT_LOAD_EXTENSION";
+    };
+  });
+in
 stdenv.mkDerivation {
   pname = "pai";
   version = "0.1.0";
@@ -23,7 +32,7 @@ stdenv.mkDerivation {
     else
       ''
         odin build . -out:pai -o:size -define:STATIC_SQLITE=true \
-          -extra-linker-flags:"${lib.getLib sqlite}/lib/libsqlite3.a -static -L${glibc.static}/lib -lm"
+          -extra-linker-flags:"${lib.getLib smallSQLite}/lib/libsqlite3.a -static -Wl,--gc-sections -L${glibc.static}/lib -lm"
       '';
   installPhase = ''
     install -Dm755 pai $out/bin/pai
