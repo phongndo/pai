@@ -82,3 +82,98 @@ decode :: proc(s: string) -> json.Value {
 	if err != nil {return nil}
 	return v
 }
+
+open_store :: proc() {
+	check_db(sqlite3_open("pai.db", &db))
+	query("pragma journal_mode=WAL")
+	query("pragma synchronous=FULL")
+	query("begin immediate")
+	query(
+		`create table if not exists sessions(
+		id text primary key, cwd text, parent text, program text, argv text,
+		native text default '', can_load integer default 0, commands text default '[]',
+		status text default 'starting', error text default '')`,
+	)
+	query(
+		`create table if not exists turns(
+		turn integer primary key, id text, sender text, prompt text, status text default 'queued',
+		result text default '', reason text default '')`,
+	)
+	query("create index if not exists mailbox on turns(id,status,turn)")
+	query("create index if not exists history on turns(id,turn)")
+	query(
+		`create table if not exists events(
+		seq integer primary key, id text, turn integer, kind text, detail text,
+		at integer default (unixepoch()))`,
+	)
+	query("create index if not exists timeline on events(id,seq)")
+	query("create temp table pending(ticket integer primary key, id text, rpc text, params text)")
+	query(
+		`insert into events(id,turn,kind,detail)
+		select id,turn,'uncertain','daemon restarted' from turns where status in ('running','cancelling')`,
+	)
+	query(
+		"update turns set status='uncertain', reason='daemon restarted' where status in ('running','cancelling')",
+	)
+	query(
+		"update sessions set status='offline', error='daemon restarted' where status not in ('offline','failed')",
+	)
+	query("commit")
+}
+
+event :: proc(id, turn, kind: string, detail := "") {
+	query("insert into events(id,turn,kind,detail) values(?,?,?,?)", id, turn, kind, detail)
+	changed = true
+}
+
+session :: proc(id, cwd: string) -> Row {
+	return one("select * from sessions where id=? and cwd=?", id, cwd)
+}
+
+get_turn :: proc(id, turn: string) -> Row {
+	return one(
+		`select *,id||':'||turn as ref from turns where id=? and (?='' or turn=?)
+		order by turn desc limit 1`,
+		id,
+		turn,
+		turn,
+	)
+}
+
+enqueue :: proc(id, sender, prompt: string) -> string {
+	t :=
+		one("insert into turns(id,sender,prompt) values(?,?,?) returning turn", id, sender, prompt)["turn"]
+	event(id, t, "queued", sender)
+	return cat(id, ":", t)
+}
+
+finish :: proc(x: ^Peer, status, reason: string) {
+	t := dec(x.turn)
+	query(
+		"update turns set status=?,reason=?,result=? where turn=?",
+		status,
+		reason,
+		string(x.answer[:]),
+		t,
+	)
+	query("delete from pending where id=?", x.sid)
+	event(x.sid, t, status, reason)
+	x.turn = 0
+	clear(&x.answer)
+}
+
+offline :: proc(x: ^Peer, why: string) {
+	query("begin")
+	if x.turn != 0 {finish(x, "uncertain", why)}
+	status := "offline" if x.native != "" else "failed"
+	query("update sessions set status=?,error=?,commands='[]' where id=?", status, why, x.sid)
+	event(x.sid, "", status, why)
+	query("commit")
+}
+
+clip :: proc(s: string, limit: int) -> string {
+	n := limit
+	if len(s) <= n {return s}
+	for n > 0 && s[n] & 0xc0 == 0x80 {n -= 1}
+	return cat(s[:n], "…")
+}

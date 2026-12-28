@@ -1,0 +1,240 @@
+#+feature dynamic-literals
+package pai
+
+import "core:strings"
+
+request :: proc(x: ^Peer, method: string, params: Obj) {
+	x.rpc += 1
+	write_line(
+		x,
+		encode(Obj{"jsonrpc" = "2.0", "id" = i64(x.rpc), "method" = method, "params" = params}),
+	)
+}
+
+dispatch :: proc(x: ^Peer) {
+	if x.phase != .Idle {return}
+	t := one(
+		"select turn,prompt from turns where id=? and status='queued' order by turn limit 1",
+		x.sid,
+	)
+	if t == nil {return}
+	x.turn = num(t["turn"])
+	x.phase = .Running
+	query("begin")
+	query("update turns set status='running' where turn=?", t["turn"])
+	query("update sessions set status='running' where id=?", x.sid)
+	event(x.sid, t["turn"], "running")
+	query("commit")
+	// After this commit even an interrupted write is an uncertain operation.
+	request(
+		x,
+		"session/prompt",
+		Obj{"sessionId" = x.native, "prompt" = Arr{Obj{"type" = "text", "text" = t["prompt"]}}},
+	)
+}
+
+permission_result :: proc(x: ^Peer, id: Val, option: string) {
+	outcome := Obj {
+		"outcome" = "cancelled",
+	}
+	if option != "" {outcome = Obj {
+			"outcome"  = "selected",
+			"optionId" = option,
+		}}
+	write_line(x, encode(Obj{"jsonrpc" = "2.0", "id" = id, "result" = Obj{"outcome" = outcome}}))
+}
+
+cancel :: proc(x: ^Peer) {
+	x.phase = .Cancelling
+	x.deadline = ms() + 5000
+	query("begin")
+	query("update turns set status='cancelling' where turn=?", dec(x.turn))
+	query("update sessions set status='cancelling' where id=?", x.sid)
+	for r in query("select rpc from pending where id=?", x.sid) {
+		permission_result(x, decode(r["rpc"]), "")
+	}
+	query("delete from pending where id=?", x.sid)
+	event(x.sid, dec(x.turn), "cancelling")
+	query("commit")
+	write_line(
+		x,
+		encode(
+			Obj {
+				"jsonrpc" = "2.0",
+				"method" = "session/cancel",
+				"params" = Obj{"sessionId" = x.native},
+			},
+		),
+	)
+}
+
+inbound :: proc(x: ^Peer, method: string, id: Val, params: Obj) {
+	if method != "session/request_permission" {
+		write_line(
+			x,
+			encode(
+				Obj {
+					"jsonrpc" = "2.0",
+					"id" = id,
+					"error" = Obj{"code" = i64(-32601), "message" = "unsupported client method"},
+				},
+			),
+		)
+		return
+	}
+	if x.phase != .Running || str(params["sessionId"]) != x.native {
+		permission_result(x, id, "")
+		return
+	}
+	body := encode(params)
+	if len(body) > 65536 || len(arr(params["options"])) == 0 {
+		event(x.sid, dec(x.turn), "permission_cancelled", "oversized or missing options")
+		permission_result(x, id, "")
+		return
+	}
+	query("begin")
+	event(x.sid, dec(x.turn), "permission", clip(str(obj(params["toolCall"])["title"]), 256))
+	query("insert into pending values(last_insert_rowid(),?,?,?)", x.sid, encode(id), body)
+	query("update sessions set status='permission' where id=?", x.sid)
+	query("commit")
+}
+
+select_option :: proc(c, x: ^Peer, r: Request) {
+	if x == nil ||
+	   x.phase != .Running ||
+	   r.sender != "" {fail(c, "only an operator can answer a live permission request"); return}
+	t := one("select * from pending where id=? and ticket=?", r.id, r.ticket)
+	for op in arr(obj(decode(t["params"]))["options"]) {
+		o := obj(op)
+		if str(o["optionId"]) != r.option || r.option == "" {continue}
+		kind := str(o["kind"])
+		if kind != "allow_once" && kind != "reject_once" {break}
+		query("begin")
+		query("delete from pending where ticket=?", r.ticket)
+		if one("select ticket from pending where id=?", r.id) ==
+		   nil {query("update sessions set status='running' where id=?", r.id)}
+		event(r.id, dec(x.turn), "selected", cat(r.ticket, " ", r.option))
+		query("commit")
+		permission_result(x, decode(t["rpc"]), r.option)
+		reply(c, Row{"status" = "selected", "ticket" = r.ticket})
+		return
+	}
+	fail(c, "stale ticket or invalid option, only allow_once and reject_once are supported")
+}
+
+update :: proc(x: ^Peer, params: Obj) {
+	if str(params["sessionId"]) != x.native || x.native == "" {return}
+	u := obj(params["update"])
+	kind := str(u["sessionUpdate"])
+	if kind == "available_commands_update" {
+		commands := encode(arr(u["availableCommands"]))
+		if len(commands) <=
+		   65536 {query("update sessions set commands=? where id=?", commands, x.sid)}
+		return
+	}
+	// ACP load replays the transcript before responding. Only live output belongs
+	// to a turn. Never persist thought chunks, raw tool arguments or diffs.
+	if x.turn == 0 {return}
+	switch kind {
+	case "agent_message_chunk":
+		content := obj(u["content"])
+		if str(content["type"]) == "text" {
+			text := str(content["text"])
+			if len(x.answer) + len(text) >
+			   1024 * 1024 {disconnect(x, "answer exceeds 1 MiB"); return}
+			append(&x.answer, ..transmute([]byte)text)
+		}
+	case "tool_call", "tool_call_update":
+		event(
+			x.sid,
+			dec(x.turn),
+			kind,
+			clip(
+				strings.join(
+					[]string{str(u["toolCallId"]), str(u["status"]), str(u["title"])},
+					" ",
+				),
+				512,
+			),
+		)
+	}
+}
+
+receive :: proc(x: ^Peer, m: Obj) {
+	if str(m["jsonrpc"]) != "2.0" {disconnect(x, "invalid ACP frame"); return}
+	if method := str(m["method"]); method != "" {
+		params := obj(m["params"])
+		if "id" in
+		   m {inbound(x, method, m["id"], params)} else if method == "session/update" {update(x, params)}
+		return
+	}
+	id := m["id"].(i64) or_else -1
+	if id != i64(x.rpc) || x.phase == .Idle {return}
+	res := obj(m["result"])
+	err := obj(m["error"])
+	why := ""
+	if err != nil {
+		why = cat("ACP error ", encode(err["code"]), " ", clip(str(err["message"]), 512))
+		if x.turn == 0 {disconnect(x, why); return}
+	} else if !("result" in m) {disconnect(x, "invalid ACP response"); return}
+	#partial switch x.phase {
+	case .Initialize:
+		if (res["protocolVersion"].(i64) or_else 0) !=
+		   1 {disconnect(x, "requires ACP protocolVersion 1"); return}
+		load := obj(res["agentCapabilities"])["loadSession"].(bool) or_else false
+		query(
+			"update sessions set can_load=?,commands='[]' where id=?",
+			"1" if load else "0",
+			x.sid,
+		)
+		cwd := one("select cwd from sessions where id=?", x.sid)["cwd"]
+		params := Obj {
+			"cwd"        = cwd,
+			"mcpServers" = make(Arr),
+		}
+		method := "session/new"
+		if x.native != "" {
+			if !load {disconnect(x, "agent did not advertise loadSession"); return}
+			params["sessionId"] = x.native
+			method = "session/load"
+		}
+		x.phase = .Setup
+		request(x, method, params)
+	case .Setup:
+		if x.native == "" {
+			native := str(res["sessionId"])
+			if native == "" ||
+			   len(native) > 4096 {disconnect(x, "missing or invalid ACP sessionId"); return}
+			x.native = keep(native)
+		}
+		query("update sessions set native=?,status='idle',error='' where id=?", x.native, x.sid)
+		event(x.sid, "", "ready")
+		x.deadline = 0
+		x.phase = .Idle
+		dispatch(x)
+	case .Running, .Cancelling:
+		status := "failed"
+		if err == nil {
+			why = str(res["stopReason"])
+			switch why {
+			case "cancelled":
+				status = "cancelled"
+			case "end_turn":
+				status = "done"
+			case "":
+				disconnect(x, "missing ACP stopReason"); return
+			case:
+				status = "incomplete"
+			}
+		}
+		query("begin")
+		finish(x, status, why)
+		query("update sessions set status='idle' where id=?", x.sid)
+		query("commit")
+		x.deadline = 0
+		x.phase = .Idle
+		dispatch(x)
+	case:
+		disconnect(x, "unexpected ACP response")
+	}
+}

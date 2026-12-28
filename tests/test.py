@@ -1,5 +1,172 @@
+"""Black-box tests of the installed executable and real IPC and ACP streams."""
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+from pathlib import Path
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 
-assert json.loads(subprocess.check_output([sys.argv[1], "--version"]))["version"] == "0.1.0"
+pai = str(Path(sys.argv[1]).resolve())
+agent = str(Path(__file__).with_name("agent.py").resolve())
+
+
+def call(*args, code=0, cwd=None, sender="", stdin=None):
+    p = subprocess.run([pai, "--json", *args], env={**env, "PAI_SESSION": sender},
+                       cwd=cwd or project, capture_output=True, timeout=12, text=True, input=stdin)
+    assert p.returncode == code, (args[:2], p.returncode, p.stdout[:500], p.stderr[:500])
+    return json.loads(p.stdout)
+
+
+def new(mode="", *flags, code=0):
+    return call("new", *flags, "--", sys.executable, agent, mode, code=code)["id"]
+
+
+def send(s, text, **kw):
+    return call("send", s, text, **kw)["ref"]
+
+
+def read(ref):
+    return call("read", ref)["turns"][0]
+
+
+def wait(ref, code=0):
+    return call("wait", ref, "--timeout", "5", code=code)
+
+
+def kill():
+    lock = state / "daemon.lock"
+    if lock.exists():
+        pid = int(lock.read_text())
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.01)
+
+
+def run():
+    assert call("--version")["version"] == "0.1.0"
+    call("send", code=2)
+    with ThreadPoolExecutor(8) as pool:
+        assert all(r == {"sessions": []} for r in pool.map(lambda _: call("ls"), range(12)))
+    assert state.stat().st_mode & 0o077 == 0
+    a = new()
+    b = new("", "--parent", a)
+    assert call("ls")["sessions"][0]["parent"] == a
+    assert call("ls", cwd=root)["sessions"] == []
+    call("read", a, cwd=root, code=3)
+    call("ls", sender=a, cwd=root, code=3)
+    call("new", "--parent", a, "--", sys.executable, agent, cwd=root, code=3)
+    call("send", a, "/missing", code=1)
+    assert call("read", a, "--commands")["commands"][0]["name"] == "echo"
+    hold = send(a, "hold")
+    queued = send(a, "after")
+    dropped = send(a, "skip")
+    assert read(queued)["status"] == "queued"
+    call("stop", dropped)
+    assert wait(dropped, 5)["status"] == "cancelled"
+    other = send(b, "/echo 派", sender=a)
+    assert call("wait", hold, other, "--timeout", "3")["ref"] == other
+    assert read(other)["result"] == "echo /echo 派" and read(other)["sender"] == a
+    call("wait", hold, "--timeout", "1", code=4)
+    call("stop", hold)
+    assert wait(hold, 5)["status"] == "cancelled"
+    wait(queued)
+    assert read(queued)["result"] == "echo after"
+    assert len(call("read", a, "--limit", "2")["turns"]) == 2
+    call("read", a, "--limit", "0", code=2)
+    print("parallel workers, serialization, cancellation and workspace checks passed")
+
+    with ThreadPoolExecutor(8) as pool:
+        refs = list(pool.map(lambda n: send(a, str(n)), range(24)))
+        list(pool.map(wait, refs))
+        for n, result in enumerate(pool.map(read, refs)):
+            assert result["result"] == f"echo {n}"
+    ev = call("read", a, "--events")["events"]
+    assert len(ev) == 50
+    assert len({r["seq"] for r in ev}) == 50
+    assert wait(send(a, "fail"), 5)["status"] == "failed"
+    assert wait(send(a, "limited"), 5)["status"] == "incomplete"
+    for opt in ("reject_once", "allow_once", "cancel"):
+        perm = send(a, "permission")
+        blocked = send(a, "blocked")
+        req = wait(blocked, 6)
+        assert req["request"]["toolCall"]["title"] == "Check file"
+        ticket = req["ticket"]
+        call("send", a, "--select", ticket, "allow_always", code=1)
+        call("send", a, "--select", ticket, "allow_once", code=1, sender=b)
+        if opt == "cancel":
+            call("stop", perm)
+            assert wait(perm, 5)["status"] == "cancelled"
+        else:
+            call("send", a, "--select", ticket, opt)
+            wait(perm)
+            assert read(perm)["result"] == opt
+        call("send", a, "--select", ticket, "allow_once", code=1)
+        wait(blocked)
+    print("concurrent submissions, partial results and permission checks passed")
+
+    src = send(a, "-", stdin="派" * 3000)
+    wait(src)
+    fields = ["--objective", "review", "--decisions", "odin", "--artifacts", "main.odin", "--open", "verify"]
+    packet = call("read", src, "--packet", *fields)
+    assert packet["truncated"] and "PRIVATE" not in str(packet)
+    assert packet["source"] == src and packet["workspace"] == str(project.resolve())
+    assert len(json.dumps(packet, ensure_ascii=False).encode()) < 12288
+    dst = new("", "--from", src, *fields)
+    wait(dst)
+    assert json.loads(read(dst)["prompt"]) == packet
+    call("new", "--from", src, "--", sys.executable, agent, cwd=root, code=3)
+    parent = send(a, "delegate")
+    wait(parent)
+    child = read(parent)["result"]
+    assert read(child)["result"] == "echo hello"
+    assert call("ls")["sessions"][0]["parent"] == a
+    assert read(child)["sender"] == a
+    print("scoped handoff and nested agent invocation passed")
+
+    new("wrong", code=1)
+    fresh = new("fresh")
+    call("stop", fresh, "--close")
+    call("send", fresh, "--resume", code=1)
+    lost = new("lost")
+    call("stop", lost, "--close")
+    call("send", lost, "--resume", code=1)
+    for text in ("crash", "broken"):
+        assert wait(send(b, text), 5)["status"] == "uncertain"
+        call("send", b, "--resume")
+    before = call("read", a)["native"]
+    old = send(a, "hold")
+    later = send(a, "not yet")
+    kill()
+    assert wait(old, 5)["status"] == "uncertain"
+    assert read(later)["status"] == "queued"
+    wait(later, 5)
+    call("send", a, "unsafe retry", code=1)
+    assert call("send", a, "--resume")["native"] == before
+    wait(later)
+    assert read(later)["result"] == "echo not yet"
+    assert read(old)["status"] == "uncertain"
+    assert [e["kind"] for e in call("read", old, "--events")["events"]] == ["uncertain", "running", "queued"]
+    call("stop", a, "--close")
+    print("negotiation, failure, crash recovery and replay checks passed")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    project, state = root / "project", root / "state"
+    project.mkdir()
+    env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
+    try:
+        run()
+    finally:
+        kill()
+

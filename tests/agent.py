@@ -1,0 +1,100 @@
+"""Strict, deterministic ACP v1 peer. No provider or network access."""
+import json
+import os
+import sys
+
+mode = sys.argv[1] if len(sys.argv) > 1 else ""
+session = "native-" + os.environ["PAI_SESSION"]
+active = None
+pending = False
+
+
+def emit(**fields):
+    print(json.dumps({"jsonrpc": "2.0", **fields}, ensure_ascii=False), flush=True)
+
+
+def update(kind, **fields):
+    emit(method="session/update", params={
+        "sessionId": session, "update": {"sessionUpdate": kind, **fields}
+    })
+
+
+def chunk(text):
+    update("agent_message_chunk", content={"type": "text", "text": text})
+
+
+def finish(text="", reason="end_turn"):
+    global active
+    if text:
+        chunk(text)
+    emit(id=active, result={"stopReason": reason})
+    active = None
+
+
+for line in sys.stdin:
+    m = json.loads(line)
+    assert m["jsonrpc"] == "2.0"
+    op, params, rid = m.get("method"), m.get("params", {}), m.get("id")
+    if op == "initialize":
+        assert params["clientCapabilities"] == {} and params["protocolVersion"] == 1
+        emit(id=rid, result={"protocolVersion": 2 if mode == "wrong" else 1,
+                             "agentCapabilities": {"loadSession": mode != "fresh"}})
+    elif op in ("session/new", "session/load"):
+        assert params["cwd"] == os.getcwd() and params["mcpServers"] == []
+        if op == "session/load":
+            assert mode != "fresh" and params["sessionId"] == session
+            chunk("old replay")
+            if mode == "lost":
+                emit(id=rid, error={"code": -32000, "message": "missing session"})
+                continue
+            emit(id=rid, result={})
+        else:
+            emit(id=rid, result={"sessionId": session})
+        update("available_commands_update", availableCommands=[{"name": "echo", "description": "Echo"}])
+    elif op == "session/prompt":
+        assert active is None and params["sessionId"] == session
+        active = rid
+        text = params["prompt"][0]["text"]
+        update("agent_thought_chunk", content={"type": "text", "text": "PRIVATE"})
+        if text == "hold":
+            continue
+        if text == "crash":
+            sys.exit(10)
+        if text == "broken":
+            print("bad frame", flush=True)
+            continue
+        if text == "fail":
+            emit(id=rid, error={"code": -32001, "message": "mock failure"})
+            active = None
+        elif text == "permission":
+            pending = True
+            emit(id="approval", method="session/request_permission", params={
+                "sessionId": session,
+                "toolCall": {"toolCallId": "1", "title": "Check file"},
+                "options": [{"optionId": kind, "kind": kind, "name": kind}
+                            for kind in ("allow_once", "reject_once", "allow_always")]
+            })
+        elif text == "delegate":
+            import subprocess
+            pai = os.environ["TEST_PAI"]
+            child = subprocess.check_output([pai, "new", "--", sys.executable, __file__], text=True).strip()
+            ref = subprocess.check_output([pai, "send", child, "hello"], text=True).strip()
+            subprocess.check_call([pai, "wait", ref], stdout=subprocess.DEVNULL)
+            finish(ref)
+        elif text == "limited":
+            finish("partial", "max_tokens")
+        else:
+            chunk("echo ")
+            finish(text)
+    elif op == "session/cancel":
+        assert rid is None and params["sessionId"] == session and not pending
+        finish(reason="cancelled")
+    elif rid == "approval":
+        assert pending
+        pending = False
+        outcome = m["result"]["outcome"]
+        if outcome["outcome"] == "selected":
+            finish(outcome["optionId"])
+    else:
+        raise AssertionError(m)
+
