@@ -1,0 +1,64 @@
+name: Release
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require passing main CI for this exact commit
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --workflow ci.yml --branch main --commit "$GITHUB_SHA" \
+            --status success --json databaseId,event --jq '[.[]|select(.event=="push" or .event=="workflow_dispatch")][0].databaseId // empty')
+          test -n "$run" || { echo "::error::Wait for CI on $GITHUB_SHA"; exit 1; }
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.build.outputs.run }}
+          pattern: pai-*
+          path: dist
+          merge-multiple: true
+      - name: Check all four builds and assemble distribution files
+        run: |
+          python3 scripts/package.py release
+          ruby -c dist/pai.rb
+          (cd dist && sha256sum --check SHA256SUMS)
+          npx --offline -y --package="$PWD/dist/pai.tgz" pai --version
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Publish complete release from tested archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v$(python3 scripts/package.py version)
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            test "$(gh release view "$tag" --json isDraft,targetCommitish --jq '[.isDraft,.targetCommitish]|@tsv')" = "true"$'\t'"$GITHUB_SHA"
+            gh release upload "$tag" dist/* --clobber
+          else
+            ! git ls-remote --exit-code --tags origin "refs/tags/$tag" || exit 1
+            gh release create "$tag" dist/* --draft --target "$GITHUB_SHA" \
+              --title "Pai $tag" --notes-file "docs/releases/$tag.md"
+          fi
+          gh release edit "$tag" --draft=false --latest
