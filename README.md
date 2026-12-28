@@ -32,7 +32,8 @@ pai stop "$worker" --close
 ```
 
 Copy `result/bin/pai` to a machine of the same OS and architecture to run without Nix.
-The macOS package uses libSystem. The Linux package is statically linked.
+The macOS package uses libSystem and the system SQLite (3.38+). The Linux
+package is statically linked, including SQLite.
 The optional [Agent Skill](skills/pai/SKILL.md) ships in `result/share/pai/skills/pai/`.
 Copy that directory to the harness's skill search path. Pai never edits the harness's configuration.
 
@@ -216,6 +217,39 @@ a reviewed summary to `pai send ID -`. No hidden reasoning or provider state is 
   adapters, verify the PID recorded in `daemon.lock`, then terminate that daemon.
   The next CLI call starts the new binary.
 
+## Runtime invariants
+
+[`main.odin`](src/main.odin) initializes the process and picks the CLI or daemon.
+The [CLI](src/cli.odin) sends one [request](src/ipc.odin) per connection. The
+[daemon](src/daemon.odin) owns the poll loop, child processes and one SQLite
+connection. The Unix socket can queue connections while the daemon recovers.
+No requests run before recovery commits.
+
+| State machine | Legal transitions and ownership |
+| --- | --- |
+| CLI connection | Reading → writing → closed, optionally passing through a startup wait or a turn wait. A timeout ends the wait only. A disconnected caller cannot withdraw accepted work. |
+| ACP connection | Initializing → opening (new or load) → idle → running → idle. Running may pass through cancelling. A lost connection retires the adapter. Setup has 60 s in total and cancellation has 5 s. Only running and cancelling carry a turn and its answer. |
+| Session | Starting → ready or failed. A ready session can go offline. Only an explicit resume of a loadable native ID can move it back to starting. Failed reloads leave the original ID offline. Active status comes from the turn and outstanding tickets. |
+| Submission | A prompt, a ticket choice or a resume. Only a prompt can carry a retry key. A matching receipt returns the original turn ID, even after a crash. |
+| Turn | Queued → running, withdrawn (cancelled) or failed on command revocation. Running → cancelling or terminal. Both running and cancelling can finish as done, failed, incomplete, cancelled or uncertain. A cancellation request can race a normal completion. Terminal states have no outgoing edges. |
+| Permission | A live request gets one ticket. Only an offered one-time option can resolve it. Cancellation answers pending requests, and completion, transport loss or restart expires tickets. Duplicate live RPC IDs disconnect that adapter. |
+| Handoff | A specific completed turn → a bounded packet → a new mailbox's first queued turn. A native reload keeps the original mailbox. Replay chunks cannot enter a live answer during loading. |
+
+[SQLite](src/store.odin) enforces legal turn transitions and a unique active turn
+per mailbox. The [dispatcher](src/acp.odin) claims the next eligible FIFO entry
+in the same transaction that submitted work or freed the worker. It commits
+**before** writing the prompt. On restart it marks interrupted work uncertain
+and keeps queued entries intact. A worker that stalls holds its own mailbox.
+Closed mailboxes have no adapter process or poll slot.
+
+The loop uses nonblocking sockets, bounded accept batches, reusable poll storage
+and cached statements with their bindings cleared after each query. Each poll
+batch uses temporary memory. Long-lived data owns its buffers. An event can
+wake [waiters](src/mailbox.odin) for its session without querying unrelated
+mailboxes. Polling still scans connected descriptors. There is no global cap
+on workers or queued turns. Memory, available file descriptors and storage
+still limit concurrency. SQLite commits share one writer.
+
 ## Development and validation
 
 ```sh
@@ -229,8 +263,9 @@ nix flake check
 python3 tests/bench.py result/bin/pai
 ```
 
-A direct Odin build uses system SQLite 3.38+ with development files. Package builds
-use the pinned archive. The test suite runs actual subprocesses and IPC, including
+A direct Odin build uses system SQLite 3.38+ with development files. The Linux
+package builds a smaller static archive from the pinned SQLite sources.
+The test suite runs actual subprocesses and IPC, including
 a nested agent invoking Pai, overlapping clients, permission races, lost sessions,
 a forced daemon crash and an explicit reload. No provider or network is required
 to run the tests. The Intel macOS output uses the 26.05 package set and LLVM 21.
@@ -243,7 +278,7 @@ for all four systems. Native Linux ARM64 execution remains unverified.
 
 | Harness | Observed |
 | --- | --- |
-| Antigravity 1.6.4, Vercel FX 0.0.21, codex-acp 2.9.0, GitHub Copilot CLI 1.0.118 | Prompt, native reload and recall of a random marker passed. Copilot also had an empty-session reload failure before the prompt test. |
+| Antigravity 1.6.4, Vercel FX 0.0.21, codex-acp 2.9.0, GitHub Copilot CLI 1.0.118 | Prompt, native reload and recall of a random marker passed. FX and Copilot also failed to reload empty sessions. FX returned session not found on both builds. |
 | claude-agent-acp 0.114.0, pi-acp 0.0.36 with Pi 1.12.0, OpenCode 2.6.7, Kilo 7.8.32 | Created sessions, advertised commands and reloaded. Prompts needed provider authentication. |
 | Grok Build 1.0.104, Muse Code 1.4.28, Kiro, Qwen Code, Cline 3.0.77 | Authentication required before a session could be created. |
 | Legacy Gemini CLI and Cursor CLI | Both required authentication during session creation. |
@@ -263,20 +298,39 @@ python3 tests/live.py result/bin/pai claude agy fx pi
 python3 tests/live.py --prompt result/bin/pai claude agy fx pi
 ```
 
-### Local benchmark
+### Before and after
 
-Median wall time in milliseconds from `tests/bench.py` on these machines.
-Socket measurements include connection and JSON handling. The turn cycle includes
-three calls and the mock response. Storage latency affects durable turns.
+Measured on 2026-12-28 using the packaged binary from `a258f220` and optimized
+build `ab4375a6` on an Apple M4 Max and an x86-64 Linux host. The table shows the median
+of four per-build medians in alternating pairs (AB, BA, AB, BA). Both binaries
+used the current `python3 tests/bench.py PATH_TO_PAI --scale`, a fresh private
+database per run, the same deterministic ACP worker and full SQLite sync.
+The Linux machine had slower durable writes. Compare columns within one host.
 
-| Measurement | Apple Silicon | x86-64 Linux |
-| --- | ---: | ---: |
-| CLI startup via `--version` | 2.340 | 0.258 |
-| Warm `pai ls` | 2.196 | 0.258 |
-| Socket list request | 0.048 | 0.017 |
-| Socket send, wait, read | 0.362 | 8.959 |
-| CLI send, wait, read | 7.168 | 9.232 |
-| Idle daemon RSS (KiB) | 4,256 | 3,452 |
+| Measurement | macOS before | macOS after | Linux before | Linux after |
+| --- | ---: | ---: | ---: | ---: |
+| Executable bytes | 2,527,280 | 484,208 | 3,963,720 | 2,550,368 |
+| Idle daemon RSS (KiB) | 4,248 | 3,288 | 3,700 | 2,714 |
+| CLI startup (ms) | 2.138 | 1.952 | 0.283 | 0.269 |
+| Cold `ls` with DB creation (ms) | 6.610 | 7.052 | 21.860 | 18.697 |
+| Warm CLI `ls` (ms) | 2.201 | 1.973 | 0.275 | 0.270 |
+| Empty socket `ls` (µs) | 52 | 42 | 16 | 22 |
+| Read oldest turn by ID (µs) | 65 | 43 | 67 | 18.5 |
+| CLI turn (ms) | 7.201 | 6.494 | 8.089 | 5.502 |
+| Socket turn (ms) | 0.368 | 0.273 | 7.341 | 5.011 |
+| Socket turn with 32 unrelated waits (ms) | 0.595 | 0.289 | 7.607 | 5.038 |
+| With 128 waits (ms) | 1.378 | 0.324 | 8.387 | 5.022 |
+| With 512 waits (ms) | 4.721 | 0.582 | 11.431 | 5.061 |
+| With 16 stalled workers (ms) | 0.316 | 0.294 | 7.429 | 5.000 |
+| With those 16 workers offline (ms) | 0.304 | 0.244 | 7.390 | 5.028 |
+
+Each turn includes send, wait, read and a checked reply. Timing includes process
+launch for CLI calls, socket connection and JSON handling for RPCs. Each run has
+100 samples per timed row, 40 for CLI turns and one cold start. RSS measures the
+daemon alone after startup and list calls. The scale test needs over 512 file
+descriptors. The measurements exclude model latency. Cold macOS startup and
+empty Linux socket lists got slower. macOS now shares SQLite with the OS, so
+the file size savings include code supplied by the system.
 
 ## Design references
 
