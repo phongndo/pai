@@ -4,6 +4,7 @@ package pai
 import "base:runtime"
 import "core:c"
 import "core:encoding/json"
+import "core:mem/virtual"
 import "core:strings"
 import p "core:sys/posix"
 import "core:time"
@@ -49,6 +50,7 @@ Writing :: struct {
 Client :: struct {
 	using io: Stream,
 	shell:    Shell_Request,
+	large:    ^virtual.Arena,
 	state:    union {
 		Reading,
 		Starting,
@@ -84,6 +86,7 @@ Idle :: struct {
 Running :: struct {
 	turn:     int,
 	answer:   [dynamic]byte,
+	large:    ^virtual.Arena,
 	// A nil progress record is the synchronous ACP v1 prompt.
 	progress: union {
 		^Foreground,
@@ -254,6 +257,7 @@ drop :: proc(peer: Peer) {
 		delete(x.native, heap)
 		free(x, heap)
 	case ^Client:
+		release_large(x.large)
 		delete(x.shell.cmd, heap)
 		free(x, heap)
 	}
@@ -269,6 +273,27 @@ write_line :: proc(io: ^Stream, msg: string) {
 	append(&io.output, '\n')
 }
 
+// A large bounded buffer gets its own VM reservation. Reserve once
+// and populate pages only as chunks arrive. State moves (including
+// cancellation) keep allocator addresses stable.
+large_buffer :: proc(buf: ^[dynamic]byte, n: int) -> ^virtual.Arena {
+	arena := new(virtual.Arena, heap)
+	old := buf^
+	buf^ = make([dynamic]byte, 0, n, virtual.arena_allocator(arena))
+	append(buf, ..old[:])
+	delete(old)
+	return arena
+}
+release_large :: proc(arena: ^virtual.Arena) {
+	if arena != nil {virtual.arena_destroy(arena); free(arena, heap)}
+}
+append_answer :: proc(w: ^Running, data: []byte) {
+	if w.large == nil && len(w.answer) + len(data) >= 128 * 1024 {
+		w.large = large_buffer(&w.answer, 1024 * 1024)
+	}
+	append(&w.answer, ..data)
+}
+
 reply :: proc(c: ^Client, payload: Obj, code := 0) {
 	data := payload
 	data["schema_version"] = i64(1)
@@ -276,8 +301,13 @@ reply :: proc(c: ^Client, payload: Obj, code := 0) {
 	if c.shell.enabled {
 		shell_reply(c, data, code)
 	} else {
+		body := encode(data)
+		if len(body) >= 128 * 1024 {
+			c.large = large_buffer(&c.output, len(body) + 2)
+		}
+		reserve(&c.output, len(body) + 2)
 		append(&c.output, byte('0' + code))
-		write_line(&c.io, encode(data))
+		write_line(&c.io, body)
 	}
 	release_wait(c)
 	c.state = Writing{ms() + 10000}
@@ -472,6 +502,12 @@ io_ready :: proc(peer: Peer, events: p.Poll_Event) {
 
 serve :: proc() {
 	heap = runtime.heap_allocator()
+	// Keep a small scratch block across polls. Return burst allocations
+	// directly to the OS instead of filling the process heap's free lists.
+	scratch: virtual.Arena
+	if virtual.arena_init_growing(&scratch, 256 * 1024) != nil {return}
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	context.allocator = context.temp_allocator
 	// Use short relative socket names even when HOME is a long macOS temp path.
 	st: p.stat_t
 	if p.stat(".", &st) != .OK ||

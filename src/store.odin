@@ -299,7 +299,7 @@ finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string, fail
 	t := dec(work.turn)
 	status := outcomes[outcome]
 	if f, ok := work.progress.(^Foreground); ok {
-		for m in f.messages {append(&work.answer, ..m.text[:])}
+		for m in f.messages {append_answer(work, m.text[:])}
 
 	}
 	query(
@@ -318,7 +318,7 @@ finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string, fail
 		if t.steer_seq != 0 {event(x.sid, dec(work.turn), "steer_uncertain", dec(t.steer_seq))}
 		delete(t.id, heap)
 	}
-	delete(work.answer)
+	delete(work.answer); release_large(work.large)
 	x.state = Idle{}
 }
 

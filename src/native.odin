@@ -276,7 +276,7 @@ native_answer :: proc(x: ^Agent, text: string) -> bool {
 	if len(text) >
 	   1024 * 1024 {disconnect(x, "answer exceeds 1 MiB", .resource_limit); return false}
 	clear(&w.answer)
-	append(&w.answer, ..transmute([]byte)text)
+	append_answer(w, transmute([]byte)text)
 	return true
 }
 

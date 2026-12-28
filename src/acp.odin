@@ -293,7 +293,7 @@ update :: proc(x: ^Agent, params: Obj) {
 				disconnect(x, "answer exceeds 1 MiB", .resource_limit)
 				return
 			}
-			append(&work.answer, ..transmute([]byte)text)
+			append_answer(work, transmute([]byte)text)
 		}
 	}
 }
