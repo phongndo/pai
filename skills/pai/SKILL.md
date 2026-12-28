@@ -1,12 +1,36 @@
 ---
 name: pai
-description: Use Pai to delegate coding tasks through native drivers or ACP, coordinate parallel workers, exchange messages, wait for results, or hand off selected context across coding harnesses.
+description: Use Pai to delegate coding tasks to local or remote agents, coordinate parallel workers, exchange messages, wait for results, or hand off selected context across harnesses.
 ---
 
 # Pai
 
-Run in the same working directory as the intended session. Start with `pai --json ls`.
-Reuse a suitable session for follow-ups. For new context, discover names with
+## Choose where to work
+
+Follow the user's host choice and workspace rules. When the choice is open,
+decide per task. Stay local by default, especially for uncommitted changes.
+Choose an authorized remote host for a required OS, specific tools or spare
+capacity for independent work. Pai-managed workers delegate locally and
+report remote needs to their coordinator.
+
+Before dispatch, verify the remote checkout, revision and relevant edits.
+Prepare a missing checkout through the user's normal workflow when authorized.
+Only transfer local edits with permission. If a requested host or revision
+is unavailable, report the blocker. Include the host in remote results and
+keep follow-ups and retries on the same host and checkout.
+
+- If the workflow requires Rex, use `rex hosts`, then `rex -S HOST` to run ordinary
+  Pai commands inside the target checkout. Keep the host and path with each receipt.
+  Both `--host` and `HOST/ID` invoke OpenSSH directly, so skip them on this route.
+- When direct SSH is allowed, use `pai ls --host mini --installed` and
+  `pai new --host mini agy`. Keep `mini/ID` and `mini/ID:TURN` intact. Pai uses the
+  same path below the remote home. For another layout, repeat `--host mini --cwd DIR`
+  before each command. Wait on one host at a time per invocation.
+
+## Delegate and collect results
+
+Run in the selected checkout. Start with `pai --json ls`. Reuse a suitable
+session for follow-ups. For new context, discover names with
 `pai --json ls --harnesses --installed`. This checks executables only. Login and
 session capabilities depend on the harness. Check `pai --json ls --health` for
 limits, installed programs and last observed errors. Treat unknown auth as unknown. `driver` names the selected protocol.
@@ -27,13 +51,6 @@ turn=$(pai send "$worker" 'Review src/store.odin for restart races. No edits. Re
 pai --json wait "$turn" --result --timeout 120
 ```
 
-- For an authorized remote job, verify the target checkout and revision first.
-  `pai ls --host mini --installed` checks the target's tools. Use `pai new --host mini agy`
-  and keep the returned `mini/ID` and `mini/ID:TURN` intact. Pai uses the same path
-  below the remote home. For a different layout, repeat `--host mini --cwd DIR`
-  before each command. One host per wait. A missing directory requires setup
-  outside Pai. Never retry uncertain work elsewhere. Only standalone callers
-  can select another host. Managed workers delegate locally on their host.
 - For many calls in one existing Zsh, load `eval "$(pai --shell zsh)"` once.
   It reuses the daemon with the same CLI. Skip setup for one-off commands.
 - Use `pai --json read "$worker" --capabilities` when a task needs a specific feature.

@@ -40,15 +40,24 @@ and verify the build with `nix build --rebuild`.
 
 ## Run a worker on another machine
 
-Install Pai on both machines. The first command on the target starts its
-local daemon. Use an existing SSH alias or `user@host`. A Rex label works
-here only if OpenSSH also knows that name. A tailnet hostname works with
-the same SSH setup. Pai adds no network listener or host registry.
+Name a host or let the coordinating agent decide within your workspace rules.
+The Pai skill defaults to local work, especially for uncommitted edits.
+An independent review can run on a spare machine. A platform test can run
+on a host with the right OS. Pai itself never schedules or moves sessions.
 
-If you work in `~/code/app` on the laptop, prepare `~/code/app` on the
-other machine first. Check the revision and any local edits separately.
-Pai checks that the directory is accessible. It never clones, syncs or
-verifies a repository, and never falls back to your local checkout.
+The target needs Pai, the harness and the intended checkout. The coordinator
+can prepare the checkout when authorized and should verify the revision and
+relevant edits before dispatch. Pai starts a local daemon on demand and
+checks directory access. It never clones, syncs or verifies a repository.
+
+**Rex workflows** use `rex hosts`, then `rex -S HOST`. Run ordinary Pai
+commands inside the target checkout. Keep the host and directory with each
+receipt for follow-ups. Skip `--host` and `HOST/ID` here. Both invoke OpenSSH
+directly.
+
+**When direct SSH is allowed**, use an SSH alias, a tailnet hostname or
+`user@host`. Pai adds no network listener or host registry. By default,
+local `~/code/app` maps to `~/code/app` on the target.
 
 ```sh
 pai ls --host mini --installed
