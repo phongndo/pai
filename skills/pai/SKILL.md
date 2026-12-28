@@ -23,6 +23,8 @@ pai wait "$turn" --timeout 120
 pai --json read "$turn"
 ```
 
+- For many calls in one existing Zsh, load `eval "$(pai --shell zsh)"` once.
+  It reuses the daemon with the same CLI. Skip setup for one-off commands.
 - Use `pai --json read "$worker" --capabilities` when a task needs a specific feature.
   Check `live`, `resume`, `model_selection`, `effort_selection` and `commands`.
   A supported resume method cannot guarantee the harness stored this session.

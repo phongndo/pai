@@ -215,7 +215,7 @@ select_option :: proc(c: ^Client, x: ^Agent, r: Choice) {
 		)
 		query("commit")
 		permission_result(x, decode(t["rpc"]), r.option)
-		reply(c, Row{"status" = "selected", "ticket" = r.ticket})
+		reply(c, Obj{"status" = "selected", "ticket" = r.ticket})
 		return
 	}
 	fail(

@@ -174,6 +174,98 @@ os.execv(sys.executable, [sys.executable, {agent!r}])
     print("offline discovery, named launches, literal argv and custom registrations passed")
 
 
+def shell():
+    # Exercise the installed integration, including the cold executable path.
+    bindir = root / "bin"
+    bindir.mkdir()
+    (bindir / "pai").symlink_to(pai)
+    shell_env = dict(env, PATH=str(bindir) + os.pathsep + env["PATH"], PAI_SESSION="")
+    script = r"""
+set -eu
+eval "$(pai --shell zsh)"
+[[ $(whence -w pai) == "pai: function" ]]
+pai --json ls
+sid=$(pai new -- "$1" "$2")
+pai --json ls --installed >/dev/null
+print -rn -- 'from stdin' | pai send "$sid" - >/dev/null
+pai wait "$sid" --timeout 5 >/dev/null
+pai stop "$sid" --close >/dev/null
+pai send "$sid" --resume >/dev/null
+# Make accidental fallback fail. No external command may launch below.
+PATH=/nonexistent
+pai --json --version
+text=$'line 1\n派 " $HOME * \\ end\n'
+ref=$(pai send "$sid" --key 'quoted key' "$text")
+[[ $(pai send "$sid" --key 'quoted key' "$text") == "$ref" ]]
+pai --json wait "$ref" --timeout 5
+pai --json read "$ref"
+[[ $(pai read "$ref") == *'echo line 1'* ]]
+[[ $(pai ls) == *$sid* ]]
+if pai --json send; then exit 10; else [[ $? == 2 ]]; fi
+if pai read unknown; then exit 11; else [[ $? == 3 ]]; fi
+held=$(pai send "$sid" hold)
+pai --json wait "$held" --timeout 5 >waited &
+waiter=$!
+pai stop "$held" >/dev/null
+if wait $waiter; then exit 12; else [[ $? == 5 ]]; fi
+[[ $(<waited) == *cancelled* ]]
+large=$(pai send "$sid" large)
+pai wait "$large" >/dev/null
+pai --json read "$large"
+empty=""
+long=${(l:60000::x:)empty}
+ref=$(pai send "$sid" "$long")
+pai wait "$ref" >/dev/null
+pai --json read "$ref"
+cd ..
+if pai --json read "$sid"; then exit 13; else [[ $? == 3 ]]; fi
+cd -q -- "$OLDPWD"
+pai stop "$sid" --close
+"""
+    result = subprocess.run(["zsh", "-fc", script, "test", sys.executable, agent], cwd=project,
+                            env=shell_env, text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, (result.returncode, result.stdout[:500], result.stderr[:500])
+    assert "unknown session" in result.stderr
+    rows = result.stdout.splitlines()
+    assert rows.pop() == "offline"
+    empty, version, done, history, bad, large, long, denied = map(json.loads, rows)
+    assert empty["sessions"] == [] and version == call("--version")
+    assert done["status"] == "done"
+    assert history["turns"][0]["prompt"] == 'line 1\n派 " $HOME * \\ end\n'
+    assert bad["error"]["code"] == "invalid_request" and bad["error"]["message"]
+    assert large["turns"][0]["result"] == "x" * 786432
+    assert long["turns"][0]["prompt"] == "x" * 60000
+    assert denied["error"]["code"] == "session_not_found"
+    # Drop the reply after a complete request. A fallback here could submit
+    # a second turn. The listener must see exactly one connection.
+    lost = root / "d"
+    lost.mkdir(mode=0o700)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(lost / "pai.sock"))
+        listener.listen()
+        listener.settimeout(3)
+        script = 'eval "$(pai --shell zsh)"; pai --json send abc hello'
+        with subprocess.Popen(["zsh", "-fc", script], cwd=project,
+                              env=dict(shell_env, PAI_HOME=str(lost)), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as client:
+            with listener.accept()[0] as conn:
+                conn.settimeout(3)
+                with conn.makefile("rb") as f:
+                    size = int(f.readline().split()[1])
+                    assert f.read(size).endswith(b"send\0abc\0hello")
+                    conn.sendall(b'{"ref":"abc:1"}\n')
+            stdout, stderr = client.communicate(timeout=3)
+        assert client.returncode == 1 and json.loads(stdout)["error"]["code"] == "delivery_uncertain"
+        listener.setblocking(False)
+        try:
+            listener.accept()
+        except BlockingIOError:
+            pass
+        else:
+            raise AssertionError("replayed after a lost reply")
+    print("shell fallback, literal arguments, concurrent waits, large frames and lost replies passed")
+
+
 def migration():
     # Pre-0.2 databases have textual reasons, no protocol or event payloads.
     state.mkdir(mode=0o700)
@@ -301,7 +393,7 @@ def contracts():
 
 
 def run():
-    assert call("--version")["version"] == "0.2.0"
+    assert call("--version")["version"] == "0.2.1"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
         assert all(r == {"sessions": []} for r in pool.map(lambda _: call("ls"), range(12)))
@@ -594,6 +686,10 @@ with tempfile.TemporaryDirectory() as tmp:
         state = root / "upgrade"
         env["PAI_HOME"] = str(state)
         migration()
+        kill()
+        state = root / "s"
+        env["PAI_HOME"] = str(state)
+        shell()
         kill()
         state = root / "catalog"
         env["PAI_HOME"] = str(state)

@@ -316,7 +316,7 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt) {
 				fail(c, "key already used with a different prompt", 2, .key_conflict)
 				return
 			}
-			reply(c, Row{"ref" = cat(s["id"], ":", t["turn"]), "status" = "accepted"})
+			reply(c, Obj{"ref" = cat(s["id"], ":", t["turn"]), "status" = "accepted"})
 			return
 		}
 	}
@@ -334,7 +334,7 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt) {
 	query("begin")
 	ref := enqueue(s["id"], m.sender, m.text, m.key)
 	commit_mailbox(x)
-	reply(c, Row{"ref" = ref, "status" = "accepted"})
+	reply(c, Obj{"ref" = ref, "status" = "accepted"})
 }
 
 stop :: proc(c: ^Client, x: ^Agent, r: Request) {
@@ -364,7 +364,7 @@ stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 			} else {
 				query("commit")
 			}
-			reply(c, Row{"status" = "cancelled", "ref" = t["ref"]})
+			reply(c, Obj{"status" = "cancelled", "ref" = t["ref"]})
 			return
 		}
 		if t["status"] != "running" {
@@ -378,7 +378,7 @@ stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 	   (r.turn != "" &&
 			   dec(work.turn) != r.turn) {fail(c, "no running turn", 3, .turn_not_active); return}
 	cancel(x, work)
-	reply(c, Row{"status" = "cancelling", "ref" = cat(r.id, ":", dec(work.turn))})
+	reply(c, Obj{"status" = "cancelling", "ref" = cat(r.id, ":", dec(work.turn))})
 }
 
 handle :: proc(c: ^Client, r: Request) {

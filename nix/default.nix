@@ -34,11 +34,19 @@ in
   });
   checks = each (pkgs: {
     build = package pkgs;
-    tests = pkgs.runCommand "pai-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      export HOME=$TMPDIR
-      python3 ${../tests}/test.py ${package pkgs}/bin/pai
-      touch $out
-    '';
+    tests =
+      pkgs.runCommand "pai-tests"
+        {
+          nativeBuildInputs = [
+            pkgs.python3
+            pkgs.zsh
+          ];
+        }
+        ''
+          export HOME=$TMPDIR
+          python3 ${../tests}/test.py ${package pkgs}/bin/pai
+          touch $out
+        '';
   });
   devShells = each (pkgs: {
     default = pkgs.mkShell {
@@ -47,6 +55,7 @@ in
         ols
         sqlite
         python3
+        zsh
         nixfmt
       ];
     };

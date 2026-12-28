@@ -72,7 +72,7 @@ reap :: proc(now: int) {
 				for peer in peers {
 					if c, ok := peer.(^Client); ok {
 						if r, waiting := c.state.(Releasing); waiting && r.pid == child.pid {
-							reply(c, Row{"status" = "offline"})
+							reply(c, Obj{"status" = "offline"})
 						}
 					}
 				}

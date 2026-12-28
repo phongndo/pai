@@ -1,4 +1,4 @@
-"""Benchmark a local executable. Add --scale for 128 and 512 waits and more workers."""
+"""Benchmark a local executable. Add --scale for more workers or --shell for Zsh."""
 import json
 import os
 from pathlib import Path
@@ -13,6 +13,7 @@ from time import perf_counter_ns
 exe = str(Path(sys.argv[1]).resolve())
 peer = str(Path(__file__).with_name("agent.py").resolve())
 scale = "--scale" in sys.argv[2:]
+baseline = str(Path(os.environ["PAI_BASELINE"]).resolve()) if os.environ.get("PAI_BASELINE") else ""
 
 
 def measure(label, fn, n=100):
@@ -57,6 +58,46 @@ def raw(cmd, ref, message=""):
 
 def rss():
     return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True))
+
+
+def shell_startup(ref):
+    # Same shell, daemon, arguments and redirection for every call. The
+    # integration is loaded once. No timed command runs in a subshell.
+    script = r"""
+set -eu
+zmodload zsh/datetime
+eval "$("$1" --shell zsh)"
+[[ $(whence -w pai) == "pai: function" ]]
+measure() {
+    local -a samples
+    local -F 6 start
+    local i
+    "$@" >/dev/null
+    for i in {1..101}; do
+        start=$EPOCHREALTIME
+        "$@" >/dev/null
+        samples+=( $(( (EPOCHREALTIME-start)*1000000 )) )
+    done
+    samples=("${(@on)samples}")
+    printf '%-9s %-12s  n=101 median=%7.0f us  p95=%7.0f us\n' "$kind" "$3" "$samples[51]" "$samples[96]"
+}
+# A missing socket or unsupported integration must fail this benchmark
+# instead of silently running an executable from PATH.
+PATH=/nonexistent
+for kind in baseline fresh direct; do
+    case $kind in
+        baseline) [[ -n $3 ]] || continue; runner=$3 ;;
+        fresh) runner=$1 ;;
+        direct) runner=pai ;;
+    esac
+    measure "$runner" --json --version
+    measure "$runner" --json ls
+    measure "$runner" --json read "$2"
+    measure "$runner" --json wait "$2"
+done
+"""
+    subprocess.run(["zsh", "-fc", script, "bench", exe, ref, baseline],
+                   env=env, check=True, timeout=60)
 
 
 def burst():
@@ -115,6 +156,12 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")
         agent = cli("new", "--", sys.executable, peer)["id"]
+        if "--shell" in sys.argv[2:]:
+            ref = cli("send", agent, "ping")["ref"]
+            cli("wait", ref)
+            shell_startup(ref)
+            cli("stop", agent, "--close")
+            sys.exit(0)
         measure("Socket send + wait + read", lambda: turn(raw))
         measure("CLI send + wait + read", lambda: turn(cli), 40)
         stalled()

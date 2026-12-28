@@ -87,8 +87,9 @@ connect :: proc() -> p.FD {
 	return -1
 }
 
-start :: proc(exe: string) -> p.FD {
+start :: proc() -> p.FD {
 	if fd := connect(); fd >= 0 {return fd}
+	exe := os.get_executable_path(context.allocator) or_else ""
 	argv := [3]cstring{cs(exe), "--daemon", nil}
 	empty := [1]cstring{nil}
 	inherited: [dynamic]p.FD
@@ -122,16 +123,18 @@ start :: proc(exe: string) -> p.FD {
 }
 
 call_daemon :: proc(r: Request) -> (int, string) {
-	exe := os.get_executable_path(context.allocator) or_else ""
 	home := state_dir()
 	p.umask(p.S_IRWXG + p.S_IRWXO)
-	p.mkdir(cs(home), p.S_IRWXU)
+	dir := cs(home)
 	st: p.stat_t
-	if p.lstat(cs(home), &st) != .OK ||
-	   !p.S_ISDIR(st.st_mode) ||
+	if p.lstat(dir, &st) != .OK {
+		p.mkdir(dir, p.S_IRWXU)
+		if p.lstat(dir, &st) != .OK {die("state directory unavailable")}
+	}
+	if !p.S_ISDIR(st.st_mode) ||
 	   st.st_uid != p.getuid() ||
 	   st.st_mode & (p.S_IRWXG + p.S_IRWXO) != {} ||
-	   p.chdir(cs(home)) != .OK {
+	   p.chdir(dir) != .OK {
 		die("expected private state directory (0700) owned by current user")
 	}
 	lost := Fault.delivery_uncertain
@@ -140,7 +143,7 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	request.cmd = cat(WIRE, r.cmd)
 	wire := cat(encode(request), "\n")
 	if len(wire) > MAX_FRAME {die("request too large")}
-	fd := start(exe)
+	fd := start()
 	for len(wire) > 0 {
 		n := p.write(fd, raw_data(wire), c.size_t(len(wire)))
 		if n < 0 && p.errno() == .EINTR {continue}

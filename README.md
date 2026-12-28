@@ -41,6 +41,54 @@ and verify the build with `nix build --rebuild`.
 The optional [Agent Skill](skills/pai/SKILL.md) ships in `result/share/pai/skills/pai/`.
 Copy that directory to the harness's skill search path. Pai never edits the harness's configuration.
 
+## Faster calls from Zsh
+
+With Pai 0.2.1 on PATH, load the integration once in an existing Zsh.
+
+```zsh
+eval "$(pai --shell zsh)"
+pai --json ls
+```
+
+The [shell function](src/pai.zsh) opens the local Unix socket directly.
+The daemon runs the same Odin argument parser, workspace checks and output
+formatter. Each invocation owns its connection. A blocked wait leaves other
+connections free. No helper process stays running. The function requires the
+Zsh socket, stat and system modules. It never edits shell configuration.
+
+The first call can still launch the executable to start the daemon. So do
+`new`, `send --resume`, stdin sends, harness discovery and calls with long
+socket paths. After writing to the socket, a lost response never triggers a
+second submission. `pai --version` queries the running daemon when connected.
+Use `command pai --version` to inspect the installed file. Use `unfunction pai`
+to remove the integration. Release active adapters and restart older daemons
+before enabling it.
+
+### Startup measurements on Apple M4 Max
+
+Median elapsed microseconds for a command in a running Zsh, with a warm daemon.
+Each column is the median of four runs of 101 samples. The baseline was built
+from `9b0cba91`. All three cases used the same directory, arguments, daemon
+and output redirection. The read and wait targeted a completed mock turn.
+
+| JSON command | 0.2.0 executable | 0.2.1 executable | 0.2.1 Zsh function |
+| --- | ---: | ---: | ---: |
+| `--version` | 1,985 | 1,828 | 84 |
+| `ls` | 2,030 | 1,916 | 112 |
+| `read REF` | 2,041 | 1,905 | 117 |
+| `wait REF` | 2,017 | 1,980 | 101 |
+
+```sh
+# Optionally set PAI_BASELINE to a compatible older binary for the first column.
+python3 tests/bench.py result/bin/pai --shell
+```
+
+The gain comes from skipping process creation. These timings exclude loading
+the integration, starting a new shell, command substitution, daemon startup
+and actual agent execution. A program spawning the executable on each call
+still pays process startup costs. In a separate single x86-64 Linux run,
+`ls` took 347 µs via the executable and 66 µs via the function.
+
 ## Using another harness
 
 `pai ls --harnesses` shows known names and the exact argument vectors. Add
@@ -372,7 +420,8 @@ nix flake check
 python3 tests/bench.py result/bin/pai
 ```
 
-A direct Odin build uses system SQLite 3.38+ with development files. The Linux
+A direct Odin build uses system SQLite 3.38+ with development files.
+The integration tests also use Python 3 and Zsh from the development shell. The Linux
 package builds a smaller static archive from the pinned SQLite sources.
 The test suite runs actual subprocesses and IPC, including
 a nested agent invoking Pai, overlapping clients, permission races, lost sessions,

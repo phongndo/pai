@@ -46,6 +46,7 @@ Writing :: struct {
 }
 Client :: struct {
 	using io: Stream,
+	shell:    Shell_Request,
 	state:    union {
 		Reading,
 		Starting,
@@ -223,6 +224,7 @@ drop :: proc(peer: Peer) {
 		delete(x.native, heap)
 		free(x, heap)
 	case ^Client:
+		delete(x.shell.cmd, heap)
 		free(x, heap)
 	}
 }
@@ -237,10 +239,14 @@ write_line :: proc(io: ^Stream, msg: string) {
 	append(&io.output, '\n')
 }
 
-reply :: proc(c: ^Client, data: any, code := 0) {
+reply :: proc(c: ^Client, data: Obj, code := 0) {
 	// A reply can borrow the waiter's exact reference until serialization.
-	append(&c.output, byte('0' + code))
-	write_line(&c.io, encode(data))
+	if c.shell.enabled {
+		shell_reply(c, data, code)
+	} else {
+		append(&c.output, byte('0' + code))
+		write_line(&c.io, encode(data))
+	}
 	release_wait(c)
 	c.state = Writing{ms() + 10000}
 }
@@ -356,6 +362,10 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 	}
 	start := len(io.input)
 	append(&io.input, ..buf[:n])
+	if c, client := peer.(^Client); client && io.input[0] == 'P' {
+		shell_request(c)
+		return
+	}
 	consumed := 0
 	batch := false
 	for b, i in io.input[start:] {
