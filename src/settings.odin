@@ -208,6 +208,19 @@ command_list :: proc(s: Row) -> Obj {
 
 // Report what Pai can actually route. A known resume method is never a
 // guarantee that the native agent retained this specific conversation.
+// A load method is a protocol capability, not proof the provider saved
+// an empty or interrupted session. Only wake after a clean checkpoint.
+can_wake :: proc(s: Row) -> bool {
+	if s["status"] != "offline" || s["can_load"] != "1" || closing(s["id"]) {return false}
+	reason := s["error"] if "error" in s else s["reason"]
+	if reason != "released" && reason != "idle release" {return false}
+	last := one("select status from turns where id=? order by turn desc limit 1", s["id"])
+	return(
+		last["status"] == "done" &&
+		one("select turn from turns where id=? and status='queued' limit 1", s["id"]) == nil \
+	)
+}
+
 capabilities :: proc(s: Row) -> Obj {
 	live := connected(s)
 	protocol := num(s["protocol"])
@@ -238,6 +251,7 @@ capabilities :: proc(s: Row) -> Obj {
 		"driver" = s["driver"],
 		"protocol" = i64(protocol) if s["driver"] == "acp" else nil,
 		"resume" = resume,
+		"wake" = "live" if live else "eligible" if can_wake(s) else "unavailable",
 		"cancel" = cancel,
 		"commands" = discovery(s),
 		"model_selection" = model,

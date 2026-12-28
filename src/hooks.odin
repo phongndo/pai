@@ -170,6 +170,7 @@ start_job :: proc(h: Row) -> p.pid_t {
 		p.setpgid(0, 0)
 		p.signal(.SIGTERM, auto_cast p.SIG_DFL)
 		p.signal(.SIGPIPE, auto_cast p.SIG_DFL)
+		p.alarm(c.uint(num(h["timeout"]) + 1))
 		if p.chdir(cwd) != .OK || p.dup2(input[0], 0) < 0 {p._exit(126)}
 		p.close(input[0])
 		if hook_digest(h["program"]) != h["digest"] {p._exit(125)}

@@ -46,6 +46,7 @@ ingest :: proc(a: []string) {
 	if len(a) < 2 || len(a) > 3 || env("PAI_SESSION") != "" || env("PAI_HOOK") != "" {return}
 	name, kind := a[0], a[1]
 	if native_event(name, kind) == "" || name == "claude" && env("GROK_SESSION_ID") != "" {return}
+	passive = true
 	p.signal(.SIGALRM, ignore_bridge_failure)
 	p.alarm(3)
 	buf := make([]byte, 65537)

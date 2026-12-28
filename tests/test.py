@@ -477,6 +477,12 @@ def drivers():
     call("new", "pi", "--effort", "unconfirmed", code=1)
     with ThreadPoolExecutor(3) as pool:
         opened = list(pool.map(lambda name: call("new", name, "--driver", "native", "--effort", "high"), names))
+    for name in names:
+        empty = call("new", name)["id"]
+        call("stop", empty, "--close")
+        assert call("read", empty, "--capabilities")["wake"] == "unavailable"
+        call("send", empty, "--key", "empty", "--wake", "no", code=1)
+        assert not call("read", empty, "--queue")["refs"]
     for name, session in zip(names, opened):
         sid = session["id"]
         assert session["driver"] == name and session["native"]
@@ -588,8 +594,12 @@ def drivers():
             assert int(page["cursor"]) > int(cursor)
             wait(ref)
         call("stop", sid, "--close")
-        assert call("send", sid, "--resume")["native"] == session["native"]
-        assert wait(send(sid, "follow again"))["status"] == "done"
+        assert call("read", sid, "--capabilities")["wake"] == "eligible"
+        wake = ("send", sid, "--key", "wake", "--wake", "follow again")
+        receipt = call(*wake)
+        assert wait(receipt["ref"])["status"] == "done"
+        assert call("read", sid)["native"] == session["native"]
+        assert call(*wake) == receipt and call("read", sid, "--capabilities")["wake"] == "live"
         assert wait(send(sid, "mismatch" if name == "codex" else "crash"), 5)["status"] == "uncertain"
     kill()
     env["PATH"] = original
@@ -1190,6 +1200,11 @@ def coordination():
     settled = call("wait", "@lead", "--event", "children.settled", "--timeout", "2")
     assert len(settled["events"]) == 1
     call("stop", a, "--close")
+    call("send", a, "--key", "bad", "--wake", "cancelled", code=1)
+    call("send", a, "--resume")
+    wait(send(a, "finish"))
+    call("stop", a, "--close")
+    settled = call("wait", "@lead", "--event", "children.settled", "--after", settled["cursor"], "--timeout", "3")
     call("send", a, "--wake", "review", code=2)
     wake = ("send", "@review", "--key", "once", "--wake", "review")
     ref = call(*wake, sender=b)["ref"]

@@ -470,15 +470,10 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt, r: Request) {
 		}
 	}
 	if x == nil && r.mode == "--wake" {
-		if s["status"] != "offline" ||
-		   s["can_load"] != "1" ||
-		   (s["error"] != "released" && s["error"] != "idle release") ||
-		   closing(r.id) ||
-		   command_name(m.text) != "" ||
-		   one("select turn from turns where id=? and status='queued' limit 1", r.id) != nil {
+		if !can_wake(s) || command_name(m.text) != "" {
 			fail(
 				c,
-				"wake needs a clean release, resume explicitly after reviewing interrupted work",
+				"wake needs a successful last turn and clean release, review history before explicit resume",
 				1,
 				.session_offline,
 			); return

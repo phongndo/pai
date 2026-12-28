@@ -16,6 +16,7 @@
     "result": {"type": "string"},
     "native": {"type": "string"},
     "driver": {"$ref": "#/$defs/driver"},
+    "wake": {"enum":["live","eligible","unavailable"]},
     "model": {"type": "string"},
     "effort": {"type": "string"},
     "queued": {"type": ["string","integer"]},
@@ -30,7 +31,7 @@
     "hooks": {"type":"array","items":{"type":"object","required":["id","event","state","pending","seq","program","timeout","last_failure","failure_seq"]}},
     "harnesses": {"type": "array","items": {"type": "object","required": ["name","installed","argv","driver"]}},
     "workers": {"type": "array","items": {"type": "object","required": ["id","status","installed","negotiated","auth","driver"]}},
-    "limits": {"type": "object","required": ["workers","queue","total_queue","idle_seconds"]},
+    "limits": {"type": "object","required": ["workers","queue","total_queue","idle_seconds","max_depth","descendants"]},
     "context": {"type": ["object","null"],"required": ["tokens","window"],"properties": {
       "tokens": {"type": ["integer","null"],"minimum": 0},"window": {"type": "integer","minimum": 1}
     }},
@@ -100,7 +101,7 @@
       }
     },
     "event": {
-      "type": "object","required": ["seq","turn","type","kind","detail","at","data"],
+      "type": "object","required": ["seq","id","event","turn","type","kind","detail","at","data"],
       "properties": {"seq": {"$ref": "#/$defs/seq"},"turn": {"type": "string"},"kind": {"type": "string"},
         "type": {"type": "string"},"detail": {"type": "string"},"at": {"type": "string"},"data": {"type": "object"}}
     }

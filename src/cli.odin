@@ -34,6 +34,7 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   ls --harnesses [--installed]      show known launch commands
   hook add EVENT ./PROGRAM [--timeout S]  register a local callback
   hook ls | hook remove ID          inspect or remove callbacks
+  install | uninstall [integrations] [--all | TARGET ...] [--list | --dry-run]
   install skill [TARGET ...] [--list | --dry-run]   set up the Pai skill
   uninstall skill [TARGET ...] [--dry-run]         undo setup
   --schema                         print the JSON response schema
@@ -44,8 +45,9 @@ Use --json before the command. For --packet or --from, optionally supply
 
 env :: proc(k: string) -> string {return os.get_env(k, context.allocator)}
 
-machine: bool
+machine, passive: bool
 die :: proc(msg: string, code := 2, fault := Fault.invalid_request) -> ! {
+	if passive {os.exit(0)}
 	if machine {fmt.println(encode(Obj{"schema_version" = i64(1), "error" = problem(fault, msg)}))} else {fmt.eprintln("pai:", msg)}
 	os.exit(code)
 }
