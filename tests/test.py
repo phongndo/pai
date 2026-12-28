@@ -1029,6 +1029,7 @@ def integrations():
 }
 """
         settings.write_text(original)
+        settings.chmod(0o640)
         ordered = call("install", "integrations", "--all")["targets"]
         assert len(ordered) == 10
         bridges = {r["target"]: Path(r["bridge_path"]) for r in ordered if r["bridge_status"] != "unsupported"}
@@ -1079,6 +1080,7 @@ def integrations():
         call("uninstall", "--all")
         assert json.loads(bridges["codex"].read_text()) == {"extra": [42]}
         assert settings.read_text() == original, settings.read_text()
+        assert settings.stat().st_mode & 0o777 == 0o640
         assert all(not f.exists() for n,f in bridges.items() if n not in ("claude","codex"))
         assert all(not Path(row["path"]).exists() for row in ordered)
         for invalid in ('{"hooks": {}, "hooks": {}}', '{"hooks": {"Stop": null}}', "// comment", "[1]"):
@@ -1088,6 +1090,10 @@ def integrations():
         settings.write_bytes(before["claude"].replace(b'"timeout":4', b'"timeout":20'))
         call("uninstall", "claude", code=1)
         assert b'"timeout":20' in settings.read_bytes()
+        settings.write_text(original)
+        settings.chmod(0o400)
+        call("install", "claude", code=1)
+        assert settings.read_text() == original
         settings.unlink()
         settings.symlink_to(bridges["codex"])
         call("install", "claude", code=1)

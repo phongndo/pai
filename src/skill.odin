@@ -112,7 +112,7 @@ install_file :: proc(full: string, remove, dry: bool, bridge := "") -> string {
 		if !valid {return "conflict"}
 	}
 	if body == data {return "absent" if remove else "installed"}
-	if len(body) > 262144 {return "conflict"}
+	if len(body) > 262144 || (exists && .IWUSR not_in st.st_mode) {return "conflict"}
 	if dry {return "would_remove" if remove else "would_update"}
 	unchanged :: proc(dir: p.FD, file: cstring, old: p.stat_t, original: string) -> bool {
 		current := p.openat(dir, file, {.NOFOLLOW, .NONBLOCK})
@@ -140,7 +140,8 @@ install_file :: proc(full: string, remove, dry: bool, bridge := "") -> string {
 	if out < 0 {return "error"}
 	defer p.unlinkat(parent, tmp, {})
 	n := p.write(out, raw_data(body), c.size_t(len(body)))
-	ok := n == c.ssize_t(len(body)) && p.fsync(out) == .OK
+	mode_ok := !exists || p.fchmod(out, st.st_mode & (p.S_IRWXU + p.S_IRWXG + p.S_IRWXO)) == .OK
+	ok := mode_ok && n == c.ssize_t(len(body)) && p.fsync(out) == .OK
 	if p.close(out) != .OK || !ok {return "error"}
 	if exists {
 		if !unchanged(parent, file, st, data) {return "conflict"}
@@ -292,6 +293,7 @@ skill_cli :: proc(args: []string) {
 				"detected" = available,
 				"bridge_status" = hook,
 				"bridge_path" = bridge,
+				"bridge_events" = decode(encode(bridge_events(t.name))) if bridge != "" && !only_skill else make(Arr),
 			},
 		)
 		if !machine {
@@ -310,7 +312,7 @@ skill_cli :: proc(args: []string) {
 		   0 {fmt.println("No supported harness executables detected on PATH. See pai install --list.")}
 	if !machine &&
 	   !only_skill &&
-	   !remove {fmt.println("Observers need pai on PATH. Restart the harness and review its native trust prompts.")}
+	   !remove {fmt.println("Observers need pai on PATH. Restart the harness and review its native trust prompts (Codex /hooks).")}
 	result := Obj {
 		"schema_version" = i64(1),
 		"skill"          = "pai",

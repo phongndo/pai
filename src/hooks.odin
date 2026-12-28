@@ -182,8 +182,16 @@ start_job :: proc(h: Row) -> p.pid_t {
 }
 
 finish_job :: proc(id: int, state: string) {
-	if state ==
-	   "ok" {query("update hooks set state='ok' where id=?", dec(id))} else {query("update hooks set state=?,last_failure=?,failure_seq=seq where id=?", state, state, dec(id))}
+	if state == "ok" {
+		query("update hooks set state='ok' where id=?", dec(id))
+	} else {
+		query(
+			"update hooks set state=?,last_failure=?,failure_seq=seq where id=?",
+			state,
+			state,
+			dec(id),
+		)
+	}
 	hook_pending = true
 }
 

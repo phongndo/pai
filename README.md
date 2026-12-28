@@ -38,42 +38,76 @@ filenames without embedding temporary build directories or the Odin toolchain
 path. Check the runtime closure with `nix path-info -Sh ./result`
 and verify the build with `nix build --rebuild`.
 
-## Install or remove Pai's skill
+## Install integrations
 
-Run `pai install skill` in a terminal. Choose names or numbers separated by
-spaces. Press Enter on an empty line to cancel. `pai uninstall skill` uses the
-same picker. Each path shows its current status. Neither command needs a
-daemon, Node, a package manager or a network connection.
+Run `pai install` for the picker, or name the harnesses. Each selected
+target gets the skill and, where supported, a passive lifecycle observer.
+Use `pai install skill` to install only the skill. Setup runs locally without
+starting the daemon, downloading packages, logging in or granting native trust.
 
 ```sh
-pai install skill --list
-pai install skill codex claude agy pi
-pai --json install skill fx grok --dry-run
-pai uninstall skill claude
+pai --json install --list
+pai install --all --dry-run
+pai install codex claude pi
+pai install --all
+pai uninstall claude
+pai uninstall --all
 ```
 
-Named targets work unattended. With `--json` or redirected input, specify
-targets or `--list`. A successful batch reports each path in `.targets[]`.
-A conflict exits 1 and includes per-target results. Other selected targets
-may succeed. Repeating a command is safe.
+`install integrations` is an alias. Both installers accept names, numbers or
+`--all`. The latter selects detected native CLIs on PATH. `uninstall --all`
+also checks paths for harnesses you have removed. Shared skill installation
+and removal always require the explicit `shared` target. Press Enter on an
+empty selection to cancel. For unattended use, pass targets or a selection flag.
 
-| Target | User skill directory |
-| --- | --- |
-| `codex` | `$CODEX_HOME/skills`, default `~/.codex/skills` |
-| `claude` | `$CLAUDE_CONFIG_DIR/skills`, default `~/.claude/skills` |
-| `pi` | `$PI_CODING_AGENT_DIR/skills`, default `~/.pi/agent/skills` |
-| `agy` | `~/.gemini/config/skills` |
-| `fx` | `~/.fx/skills` |
-| `grok` | `~/.grok/skills` |
-| `opencode` | `$XDG_CONFIG_HOME/opencode/skills`, default `~/.config/opencode/skills` |
-| `shared` | `~/.agents/skills`, visible to all readers |
+`pai --json install --list` reports `.targets[]` with `target`, `detected`,
+`path`, `status`, `bridge_path`, `bridge_status` and `bridge_events`. Installed
+describes files on disk. Harness version, policy and trust still determine
+which observers actually run. A conflict exits 1 with per-target results.
+Other targets can succeed. Repeating an install is safe.
 
-Pai installs its embedded [SKILL.md](skills/pai/SKILL.md) under `pai/` in the
-chosen directories. It updates and removes only copies with an intact Pai
-marker and checksum. It skips conflicting files and symlinks. Uninstall
-leaves unrelated files and directories intact. Some harnesses also scan
-other tools' directories. Choosing where to write does not guarantee exclusive
-visibility. The skill teaches the CLI. Keep the binary on PATH for the agent.
+| Target | Skill directory | Passive observer |
+| --- | --- | --- |
+| `codex` | `$CODEX_HOME/skills`, default `~/.codex/skills` | [User hooks.json](https://learn.chatgpt.com/docs/hooks), review in `/hooks` |
+| `claude` | `$CLAUDE_CONFIG_DIR/skills`, default `~/.claude/skills` | [User settings.json](https://code.claude.com/docs/en/hooks) |
+| `pi` | `$PI_CODING_AGENT_DIR/skills`, default `~/.pi/agent/skills` | [extensions/pai.ts](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md) |
+| `agy` | `~/.gemini/config/skills` | [config/hooks.json](https://antigravity.google/docs/hooks/?tab=cli), start and stop |
+| `fx` | `~/.fx/skills` | [~/.fx/hooks.json](https://github.com/vercel-labs/fx/blob/a76b6295cd9b8bae62dfe6bc279a92f611c1e109/src/hooks/config.zig), requires hook-capable FX |
+| `grok` | `~/.grok/skills` | [hooks/pai.json](https://docs.grok.com/build/features/hooks) |
+| `copilot` | `~/.copilot/skills` | [hooks/pai.json](https://docs.github.com/en/copilot/reference/hooks-configuration) |
+| `opencode` | `$XDG_CONFIG_HOME/opencode/skills` | Skill only |
+| `kiro` | [~/.kiro/skills](https://kiro.dev/docs/cli/skills/) | Skill only |
+| `muse` | [`$XDG_CONFIG_HOME/muse/skills`](https://dev.meta.ai/docs/muse-code/extending) | Skill only |
+| `shared` | `~/.agents/skills`, visible to all readers | Skill only |
+
+The default XDG config root is `~/.config`. Keep `pai` on a trusted PATH
+visible to the harness and restart the harness after setup. Some harnesses
+also scan other tools' skill directories. Pai updates or removes only
+checksum-marked copies of its [skill](skills/pai/SKILL.md). It merges its own
+entries into strict JSON, preserving unrelated settings. Duplicate keys,
+unsupported config formats, symlinks below HOME, unsafe permissions and
+modified observer entries can cause a conflict. Review the files before
+retrying. Uninstall leaves unrelated files, directories and Pai history intact.
+
+### What observers see
+
+```sh
+pai ls --external
+pai --json wait --project --event native.stopped --after 0 --timeout 60
+```
+
+A user-launched harness can report `native.started`, `native.stopped`,
+`native.compacted` and `native.ended` where available. The observer ignores
+Pai-managed processes, mismatched working directories, missing IDs and
+payloads over 64 KiB. It sends a directory-scoped hash of the native ID,
+the harness and the event to Pai. Prompts, answers and transcripts stay out
+of this channel. The observer emits no model-facing text. It can start the
+local daemon on the first event.
+
+`ls --external` shows the last observation for up to 100 identities.
+These signals are best effort. A stop can be a cancellation or failure.
+An `ext-` ID has no mailbox or control rights. Use `pai new` for managed
+work and check the exact receipt with `pai wait`.
 
 ## Call Pai from a program
 
@@ -339,7 +373,7 @@ mailbox. A reference such as `ec2be681300d4a45:7` selects one turn in it.
 
 | Command | Result |
 | --- | --- |
-| `pai new [--key KEY] [--parent ID] NAME [--model ID] [--effort LEVEL] [-- ARGS...]` | Wait for initialization and session creation, then print the Pai ID. |
+| `pai new [--name ALIAS] [--objective TEXT] [--key KEY] [--parent ID] NAME [--model ID] [--effort LEVEL] [-- ARGS...]` | Wait for initialization and session creation, then print the Pai ID. |
 | `pai send ID [--key KEY] TEXT` | Persist one turn and print its reference. Use `-` to read stdin or `-- TEXT` for a flag-like argument. |
 | `pai wait REF... [--result] [--timeout SECONDS]` | Block on up to 64 turns. Return the first completion or blocker. A bare ID selects the latest turn at registration. Add `--result` to fetch the answer in the same call. |
 | `pai read REF [--limit N]` | Read one exact turn or the latest 1–20 turns for a session, newest first. Default 1. |
@@ -353,8 +387,8 @@ Use `.id` from new, `.ref` from send, `.status` and `.reason` from wait,
 Health and cleanup counters are JSON numbers. ACP payloads preserve
 their JSON types. The local socket protocol is internal.
 
-**Upgrading to 0.4.** The IPC version changed. Reload any Zsh integration
-after restarting the daemon. Older sessions keep ACP as their driver.
+**Upgrading to 0.5.** The IPC version changed. Reload any Zsh integration
+after restarting the daemon. Existing sessions retain their recorded drivers.
 The 0.2 release changed the JSON error field from a string to an object.
 Finish active turns and release adapters before replacing an older daemon
 (see the daemon replacement instructions below). A newer CLI refuses to
@@ -385,6 +419,26 @@ agent's text as a provider error.
 | 6 | An operator must inspect a permission or question ticket. |
 
 ### Collaborate
+
+```sh
+lead=$(pai new --name lead-42 codex)
+worker=$(pai new --name lint-42 --parent "$lead" --objective 'CLI validation' pi)
+ref=$(pai send @lint-42 --key check-1 'Review CLI validation. No edits. Cite tests.')
+pai ls --children @lead-42
+pai --json wait "$ref" --result --timeout 120
+```
+
+`@name` works wherever you use a session ID, including `@name:TURN`.
+Names are case-sensitive, durable and unique per directory. Use 1–64
+ASCII letters, digits, dots, underscores or hyphens. A standalone
+`--objective` is a discoverable label of up to 1,024 bytes. Only `--from`
+submits a task during creation. Keep secrets out of labels.
+
+`ls --children` and `ls --siblings` default to the calling `PAI_SESSION`.
+Supply the reference session explicitly from an outside shell. A managed
+agent must create children under itself. Pai rejects active turn waits
+that would close a dependency cycle when every candidate depends on the
+caller. Use timeouts on external dependencies and event subscriptions.
 
 Submit independent work to different sessions. A second message to a busy session
 queues behind the first. To collect results as they arrive, pass several turn
@@ -426,6 +480,78 @@ command at the FIFO head waits up to three seconds for the first advertisement.
 If none arrives, Pai takes the session offline and retains the queue. Inspect
 the queue before resuming or withdrawing a command. An explicit list that no
 longer contains the command fails that turn and lets the next one run.
+
+### Follow a group without polling
+
+```sh
+pai --json wait @lead-42 --children --event completed --after 0 --timeout 60
+pai --json wait --project --event blocked --after 0 --timeout 60
+pai --json wait @lint-42 --event message.received --after 0 --timeout 60
+```
+
+Use `--children` for direct children, including any added while you wait,
+or `--project` for this exact directory. A managed caller can omit its own
+ID with `--children`. A page has 1–50 events in increasing sequence order.
+Start at zero, process each `.events[]` once by `.seq` and save `.cursor`
+only after processing the page. Keep separate cursors per scope and filter.
+On timeout, disconnection or restart reuse the previous cursor. Explicitly
+pruned turn events are no longer available. An event receipt is historical.
+Use the original `ID:TURN` to check the current outcome or approval request.
+
+`completed` matches all terminal turn states, including failures. `blocked`
+matches permission and question requests. Omit `--event` to receive both,
+plus the other events. Match results to assigned receipts by `.id` and
+`.turn`. `children.settled` belongs to the parent and is also included in
+its child stream. It means the direct child queues drained at that instant.
+Check outcomes and artifacts before declaring success.
+
+### Local callbacks
+
+Observers installed into harnesses are independent of Pai callbacks. An
+operator can subscribe a trusted executable to future events in one directory.
+
+```sh
+pai hook add turn.completed ./verify.sh --timeout 20
+pai hook add session.failed ./notify.sh
+pai --json hook ls
+pai hook remove 1
+```
+
+Use exact topics for registrations. Event waits also accept these names.
+
+| Scope | Topics |
+| --- | --- |
+| Session | `session.created`, `session.ready`, `session.resumed`, `session.closed`, `session.failed` |
+| Turn | `turn.queued`, `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.incomplete`, `turn.uncertain` |
+| Coordination | `permission.requested`, `question.requested`, `message.received`, `children.settled` |
+| External observations | `native.started`, `native.stopped`, `native.compacted`, `native.ended` |
+
+A successful turn produces `turn.completed`. `message.received` is a
+notification. Hooks receive one line of JSON on stdin with `schema_version`,
+`seq`, `event`, `id`, `turn`, `at` and, for a turn, `ref`. No model text is
+included. For example, a local script can extract the reference and run
+`pai --json read "$ref"`. Standard output and error go to the null device.
+Write any report to a chosen file.
+
+- Registration pins the file digest. Use an executable of up to 1 MiB without
+  shared write access. No shell expansion or project auto-discovery occurs.
+  Remove and register again after editing. The executable runs as your OS
+  user in the registered directory. Review its dependencies too.
+- The environment contains `PAI_HOME`, `PAI_HOOK`, `PAI_EVENT_SEQ` and a
+  minimal PATH with Pai, `/usr/bin` and `/bin`. Use absolute paths for
+  other tools. Pai permits only read, wait and list operations in callbacks
+  to prevent accidental recursion. This is a cooperative guard.
+- Up to 64 registrations share four asynchronous process slots, one run
+  per registration at a time. The default timeout is 10 seconds, configurable
+  from 1 to 300. With no registrations the daemon installs no hook trigger
+  and runs no hook timer.
+- SQLite queues metadata with the event. The daemon commits an attempt
+  before starting a script. Exit failures and timeouts advance the queue.
+  A daemon crash can leave a script executing. An interrupted attempt is
+  marked `uncertain` and pauses that registration. Check `state`, `pending`,
+  `seq`, `last_failure` and `failure_seq`. Reconcile effects and inspect the
+  retained events before removing and re-registering. Removal discards any
+  pending backlog. A running hook must finish or time out first.
 
 ### Permissions and recovery
 
@@ -490,6 +616,14 @@ cannot hide the running turn. `pai read ID --queue` returns the first 256
 queued `refs` in order with a `truncated` marker. Exact turn selectors,
 including `read ID:TURN --events`, return `turn_not_found` for missing turns.
 
+For an intentional follow-up, `pai send ID --key KEY --wake TEXT` queues
+normally on a live worker. It can reopen a cleanly released, resumable
+worker whose latest turn succeeded and whose queue is empty. Check
+`read ID --capabilities` for `wake` of `live`, `eligible` or `unavailable`.
+An eligible worker can still fail native reload. Acceptance gives you a
+receipt before any result. Wait for that exact turn. After a crash inspect
+history and use explicit resume. Use `--notify` for an inference-free signal.
+
 ### Limits and cleanup
 
 `pai ls --health` reports daemon-wide live and closing worker counts,
@@ -505,7 +639,7 @@ These defaults can be overridden in `$PAI_HOME/limits.json` (normally
 `~/.pai/limits.json`). The daemon reads the file at startup.
 
 ```json
-{"workers":128,"queue":256,"total_queue":4096,"idle_seconds":0}
+{"workers":128,"queue":256,"total_queue":4096,"idle_seconds":0,"max_depth":8,"descendants":512}
 ```
 
 Limits count live or closing harness processes, queued turns per mailbox and
@@ -516,6 +650,11 @@ new admissions until corrected and restarted. Workers must be 1–4096, queue
 limits 1–604800 and idle time 0–604800 seconds. Zero disables idle release.
 With a positive timeout only resumable workers that have completed a turn
 are released after an idle interval. Use `send ID --resume` to restore one.
+
+`max_depth` limits generations below the root (1–64). `descendants`
+limits total child creations anywhere under that root (1–604800). A closed
+or failed child still counts. A retry with its original key uses no extra
+slot. These budgets survive restart. Reuse workers for follow-ups.
 
 To retain the newest 20 settled turns, an operator can close a worker and
 run `pai stop ID --prune 20`. This irreversibly clears older prompt and
@@ -648,6 +787,8 @@ nixfmt flake.nix nix/*.nix
 nix build
 nix flake check
 python3 tests/bench.py result/bin/pai
+python3 tests/bench.py result/bin/pai --memory
+python3 tests/observers.py result/bin/pai  # optional installed CLIs, no model prompts
 python3 tests/scale.py result/bin/pai  # opt-in, 100 real mock processes
 ```
 
@@ -666,6 +807,15 @@ macOS binaries under Rosetta. Linux ARM64 was type-checked and the flake evaluat
 for all four systems. Native Linux ARM64 execution remains unverified.
 
 ### Live checks on macOS
+
+**0.5.0** opened the three native drivers and reproduced the empty
+session reload limitation. The passive observer test saw real SessionStart
+events from Claude Code 2.1.337 and Pi 1.12.0 in temporary homes. Codex CLI
+0.180.0 reported all four user hooks as untrusted through `hooks/list`.
+The test leaves trust unchanged. Antigravity, Grok, Copilot and FX observers
+were exercised with configuration and payload fixtures only. The installed
+FX 0.0.21 did not advertise hook management. No observer is required for
+managed work through the native or ACP drivers.
 
 **0.4.0** opened Codex, Claude Code and Pi on Apple Silicon. Each rejected a
 reload of an empty session. With a temporary local endpoint returning
@@ -729,6 +879,40 @@ release and reload, and the second turn recalled the random marker. The full
 repository review took 8 min 56 s. A five-minute wait expired while the turn
 continued. Tool events resumed after a long quiet interval. Wait on the original
 turn until it completes or reports a blocker, then inspect its result.
+
+### Pai 0.5 measurements
+
+These are single runs on the same Apple M4 Max against the 0.4 package
+from `704162b8`. Each used the corresponding IPC version. Commands used
+a warm daemon, no registered callbacks and deterministic mock ACP workers.
+The shell comparison measured 101 invocations in an existing Zsh.
+
+| Metric | 0.4 | 0.5 |
+| --- | ---: | ---: |
+| Executable bytes | 715,936 | 782,512 |
+| Idle daemon RSS, KiB | 3,920 | 4,144 |
+| Fresh executable `ls`, median µs | 1,980 | 1,953 |
+| Loaded Zsh `ls`, median µs | 119 | 116 |
+| Socket `ls`, median µs | 44 | 48 |
+| Socket send + wait + read, median µs | 353 | 325 |
+| Same with 512 unrelated waits, median µs | 678 | 648 |
+| Same with 16 stalled workers, median µs | 348 | 307 |
+| Same with those workers offline, median µs | 326 | 304 |
+| 800 reads of 768 KiB, seconds | 8.21 | 8.18 |
+| RSS after the readers and workers closed, KiB | 52,224 | 16,352 |
+
+The large-read test uses eight concurrent clients and checks every answer.
+A growing virtual arena returns excess scratch pages at the end of each
+poll batch. Large reply buffers and turn answers have individual lifetimes.
+Retained RSS fell by 69% in this workload. Startup and idle memory still
+matter. These measurements do not establish a speedup for every operation.
+On x86-64 Linux the 0.5 static binary was 2,885,904 bytes, idle RSS was
+3,312 KiB and post-burst RSS was 6,944 KiB.
+
+The 0.5 scale test also checks a coordinator collecting exactly 100 unique
+completed child references in two cursor pages after the crash. Opening and
+queueing took 0.42 s on macOS and 1.25 s on Linux. Recovery and verification
+took 0.99 s and 1.21 s respectively. These times exclude actual model work.
 
 ### Pai 0.4 measurements
 

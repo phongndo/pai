@@ -235,8 +235,11 @@ release_wait :: proc(c: ^Client) {
 		delete(s.sid, heap)
 		delete(s.ref, heap)
 	case Observing:
-		delete(s.cwd, heap); delete(s.scope, heap); delete(s.filter, heap)
-		if s.after != "" {event_watchers -= 1; delete(s.after, heap)}
+		if s.after != "" && s.filter == "" {event_watchers -= 1}
+		delete(s.after, heap)
+		delete(s.cwd, heap)
+		delete(s.scope, heap)
+		delete(s.filter, heap)
 		delete(s.sid, heap)
 	case Waiting:
 		delete(s.sender, heap)
@@ -301,13 +304,24 @@ reply :: proc(c: ^Client, payload: Obj, code := 0) {
 	if c.shell.enabled {
 		shell_reply(c, data, code)
 	} else {
-		body := encode(data)
-		if len(body) >= 128 * 1024 {
-			c.large = large_buffer(&c.output, len(body) + 2)
+		// Serialize directly into the socket queue. Account for unescaped
+		// payload bytes up front. The builder can still grow for escapes.
+		size := len(str(data["result"]))
+		for item in arr(data["turns"]) {
+			t := obj(item)
+			size += len(str(t["prompt"])) + len(str(t["result"]))
 		}
-		reserve(&c.output, len(body) + 2)
+		if size >=
+		   128 *
+			   1024 {c.large = large_buffer(&c.output, size + 2048)} else {reserve(&c.output, size + 512)}
 		append(&c.output, byte('0' + code))
-		write_line(&c.io, body)
+		builder := strings.Builder {
+			buf = c.output,
+		}
+		err := json.marshal_to_builder(&builder, data)
+		assert(err == nil)
+		c.output = builder.buf
+		append(&c.output, '\n')
 	}
 	release_wait(c)
 	c.state = Writing{ms() + 10000}

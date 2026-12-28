@@ -43,6 +43,9 @@ pai --json wait "$turn" --result --timeout 120
   the first `.ref` on a handoff. Check `.status` before assuming it is live.
 - Keep the exact `ID:TURN` from `send`. Acceptance only means queued. For safe retries use
   `pai send "$worker" --key "$task_id" "$message"` with a unique key per intended turn.
+- Use `pai new --name lint-42 --objective "Check CLI validation" codex` to label a worker.
+  Send the actual task separately. `@lint-42` resolves to the same ID in this directory.
+  Names stay reserved. For retries reuse both the creation key and the exact arguments.
 - Use separate sessions for independent work. Give each a bounded objective, write scope,
   dependencies, and finish condition. Avoid overlapping edits. Share paths and turn references.
 - `pai wait "$a" "$b"` returns the first ready turn or blocker. Handle it, remove finished
@@ -76,11 +79,26 @@ pai --json wait "$turn" --result --timeout 120
   a new turn. `pai send ID --key "$notice_id" --notify "ready"` records an event
   without inference. A listener sees `kind=notification` via `wait ID --after SEQ`.
   It does not wake the receiving model.
-  Never wait for a message queued behind your own active turn.
+  Use `pai --json ls --siblings` to find peers and `ls --children` to find your workers.
+  Outside a managed session pass the parent ID with `ls --children ID`. Stay within
+  the root delegation budget. Never wait for a turn blocked behind your own work.
+- For a growing group use `pai --json wait --children --event completed --after "$cursor" --timeout 90`.
+  From outside Pai supply the parent ID after `wait`. Start at 0. Handle the returned
+  `.events[]` in order and persist `.cursor` after handling them. Match `.id` and
+  `.turn` to your receipts. `completed` includes failures and cancellations. Use
+  `--event blocked` for permission or question events, or omit the filter for both
+  lifecycle and progress. Recheck the exact turn. `children.settled` means the direct
+  queues drained at that instant. Verify the deliverables yourself.
+- `pai ls --external` reports passive native observations. Those IDs cannot receive
+  Pai messages. `native.stopped` is never completion evidence. Only an operator should
+  register scripts or install observers. No callback is required to coordinate.
 - `pai stop "$turn"` cancels that turn. Wait for confirmation. Exit 5 requires inspecting
   the status and reason. Treat uncertain work as possibly executed. Check artifacts before
   deciding how to continue. `pai send "$worker" --resume` reloads an offline session and
-  releases queued work. Review the queue first. If the harness omits command
+  releases queued work. Review the queue first. To intentionally run a new follow-up
+  on a live or cleanly released worker, check `.wake` in `--capabilities` for `live`
+  or `eligible` and use `pai send ID --key "$task_id" --wake "$message"`.
+  This can start inference. Reuse the same key on uncertain delivery. If the harness omits command
   discovery after reload, Pai keeps queued commands offline. Inspect the history
   and withdraw an obsolete queued command by exact reference before resuming.
   Use `pai stop ID --close` only when finished with the live process, especially

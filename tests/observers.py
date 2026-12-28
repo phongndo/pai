@@ -73,4 +73,3 @@ def check(name):
 
 for target in sys.argv[2:] or cases:
     print(target, check(target), flush=True)
-

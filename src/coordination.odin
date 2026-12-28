@@ -185,7 +185,7 @@ watch :: proc(c: ^Client, r: Request, until: int) {
 		id = r.args[0]
 		if session(id, r.cwd) == nil {fail(c, "unknown session", 3, .session_not_found); return}
 	}
-	event_watchers += 1
+	if r.filter == "" {event_watchers += 1}
 	c.state = Observing {
 		sid      = keep(id),
 		after    = keep(r.after),
