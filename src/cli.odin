@@ -7,15 +7,17 @@ import "core:os"
 import "core:strings"
 import p "core:sys/posix"
 
-VERSION :: "0.2.1"
+VERSION :: "0.3.0"
 VERSION_JSON :: `{"version":"` + VERSION + `"}`
 HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
-  new [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
+  new [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
+  new codex --fork ID              branch a whole native Codex thread
   new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
   send ID --select TICKET OPTION   answer a permission request
   send ID --resume                 load a disconnected session
-  wait ID[:TURN] ... [--timeout SECONDS]   first completion or blocker
+  wait ID[:TURN] ... [--result] [--timeout SECONDS]   first completion or blocker
+  wait ID --after SEQ [--timeout SECONDS]   next 1..50 events, oldest first
   wait ID --commands [--timeout SECONDS]   wait for command discovery
   read ID[:TURN] [--limit N | --capabilities | --commands | --config | --events | --packet]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
@@ -24,6 +26,7 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   install skill [TARGET ...] [--list | --dry-run]   set up the Pai skill
   uninstall skill [TARGET ...] [--dry-run]         undo setup
   --shell zsh                      print the optional shell integration
+Direct drivers support codex, claude and pi. Use ls --harnesses for ACP commands.
 Use --json before the command. For --packet or --from, optionally supply
 --objective, --decisions, --artifacts and --open with short text values.`
 
@@ -92,6 +95,11 @@ parse :: proc(
 		switch r.cmd {
 		case "new":
 			switch flag {
+			case "--driver":
+				if r.driver != "" {return {}, "duplicate --driver", false}
+				r.driver = take(&a) or_return
+				if r.driver != "native" &&
+				   r.driver != "acp" {return {}, "use --driver native or acp", false}
 			case "--model":
 				if r.model != "" {return {}, "duplicate --model", false}
 				r.model = take(&a) or_return
@@ -102,6 +110,11 @@ parse :: proc(
 				if !valid_selection(r.effort) {return {}, "invalid effort", false}
 			case "--parent":
 				r.parent = take(&a) or_return
+			case "--fork":
+				if r.fork_id != "" {return {}, "duplicate --fork", false}
+				r.fork_id = take(&a) or_return
+				if !valid_ref(r.fork_id) ||
+				   strings.contains(r.fork_id, ":") {return {}, "--fork takes a session ID", false}
 			case "--from":
 				r.source = take(&a) or_return
 			case "--":
@@ -161,7 +174,13 @@ parse :: proc(
 				}
 			}
 		case "wait":
-			if flag == "--commands" && r.mode == "" {r.mode = flag} else if flag == "--timeout" {
+			if flag == "--after" && r.mode == "" {
+				r.mode = flag
+				r.after = take(&a) or_return
+				if r.after != "0" &&
+				   !valid_turn(r.after) {return {}, "expected a nonnegative event sequence", false}
+			} else if (flag == "--commands" || flag == "--result") &&
+			   r.mode == "" {r.mode = flag} else if flag == "--timeout" {
 				value := take(&a) or_return
 				if !valid_turn(
 					value,
@@ -198,7 +217,22 @@ parse :: proc(
 	   r.mode != "--packet" {return {}, "context fields need --packet or --from", false}
 	switch r.cmd {
 	case "new":
-		if harness != "" {r.args = launch_args(harness, r.args)}
+		if r.fork_id != "" {
+			if harness != "codex" || r.driver == "acp" || r.source != "" {
+				return {}, "--fork needs native Codex and cannot accompany --from", false
+			}
+			r.driver = "native"
+		}
+		if harness != "" {
+			r.args, r.driver = launch_args(harness, r.args, r.driver)
+		} else {
+			if r.driver == "native" {return {}, "native driver requires a named harness", false}
+			r.driver = "acp"
+		}
+		if r.driver != "acp" &&
+		   (strings.has_prefix(r.model, "-") || strings.has_prefix(r.effort, "-")) {
+			return {}, "invalid native model or effort", false
+		}
 		if len(r.args) == 0 {return {}, "use pai new NAME or pai new -- PROGRAM [ARG ...]", false}
 		r.args[0] = resolve(r.args[0], r.cwd)
 		if r.parent == "" {r.parent = r.sender}
@@ -245,7 +279,8 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 			fmt.sbprintln(&out, str(data["status"]))
 		}
 	case "wait":
-		if "commands" in data {
+		if "result" in
+		   data {fmt.sbprintln(&out, str(data["result"]))} else if "commands" in data || "events" in data {
 			fmt.sbprintln(&out, encode(data))
 		} else {
 			fmt.sbprintln(&out, str(data["ref"]), str(data["status"]), str(data["reason"]))
@@ -281,7 +316,35 @@ cli :: proc(argv: []string) {
 		args = args[1:]
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.println(HELP)
+		if machine {
+			fmt.println(
+				encode(
+					Obj {
+						"version" = VERSION,
+						"commands" = Arr {
+							"new",
+							"send",
+							"wait",
+							"read",
+							"stop",
+							"ls",
+							"install",
+							"uninstall",
+						},
+						"usage" = HELP,
+						"exit_codes" = Obj {
+							"0" = "ok",
+							"1" = "runtime",
+							"2" = "usage",
+							"3" = "unknown_target",
+							"4" = "timeout",
+							"5" = "turn_stopped",
+							"6" = "permission",
+						},
+					},
+				),
+			)
+		} else {fmt.println(HELP)}
 		return
 	}
 	if args[0] == "--version" {
@@ -289,7 +352,8 @@ cli :: proc(argv: []string) {
 		return
 	}
 	if len(args) == 2 && args[0] == "--shell" && args[1] == "zsh" {
-		fmt.print(#load("pai.zsh", string))
+		script := #load("pai.zsh", string)
+		if machine {fmt.println(encode(Obj{"shell" = "zsh", "script" = script}))} else {fmt.print(script)}
 		return
 	}
 	if args[0] == "install" || args[0] == "uninstall" {skill_cli(args); return}

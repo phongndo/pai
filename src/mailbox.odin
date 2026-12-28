@@ -99,7 +99,7 @@ wake :: proc(c: ^Client, immediate := false) {
 	case Starting:
 		if !dirty[state.sid] {return}
 		s := one(
-			"select id,native,status,error reason,failure,can_load,model,effort from visible left join settings using(id) where id=?",
+			"select id,native,driver,fork_id,status,error reason,failure,can_load,model,effort from visible left join settings using(id) where id=?",
 			state.sid,
 		)
 		if s["status"] == "starting" {return}
@@ -110,8 +110,26 @@ wake :: proc(c: ^Client, immediate := false) {
 		}
 		reply(c, public_row(s))
 		return
-	case Discovering:
+	case Observing:
 		if !immediate && !dirty[state.sid] {return}
+		if state.after != "" {
+			rows := query(
+				"select seq,turn,kind,detail,at,data from events where id=? and seq>? order by seq limit 50",
+				state.sid,
+				state.after,
+			)
+			if len(rows) > 0 {
+				reply(
+					c,
+					Obj {
+						"id" = state.sid,
+						"cursor" = rows[len(rows) - 1]["seq"],
+						"events" = event_rows(rows[:]),
+					},
+				)
+			}
+			return
+		}
 		s := one("select id,status,commands from visible where id=?", state.sid)
 		if !connected(s) {
 			fail(c, "command discovery unavailable", 1, .session_offline)
@@ -125,6 +143,7 @@ wake :: proc(c: ^Client, immediate := false) {
 			t := one("select status,reason,failure from turns where id=? and turn=?", id, turn)
 			status := t["status"]
 			if status != "running" && status != "queued" && status != "cancelling" {
+				if state.result {t["result"] = one("select result from turns where id=? and turn=?", id, turn)["result"]}
 				t["ref"] = ref
 				reply(c, public_row(t), 0 if status == "done" else 5)
 				return
@@ -166,12 +185,12 @@ wake :: proc(c: ^Client, immediate := false) {
 wait_turns :: proc(c: ^Client, r: Request) {
 	until := 0
 	if r.timeout > 0 {until = ms() + r.timeout * 1000}
-	if r.mode != "" {
-		if r.mode != "--commands" ||
+	if r.mode != "" && r.mode != "--result" {
+		if (r.mode != "--commands" && r.mode != "--after") ||
 		   len(r.args) != 1 ||
 		   !valid_ref(r.args[0]) ||
 		   strings.contains(r.args[0], ":") {
-			fail(c, "wait --commands takes one session ID", 2)
+			fail(c, "event and command waits take one session ID", 2)
 			return
 		}
 		id := r.args[0]
@@ -179,12 +198,19 @@ wait_turns :: proc(c: ^Client, r: Request) {
 			fail(c, "unknown session in this directory", 3, .session_not_found)
 			return
 		}
-		c.state = Discovering{keep(id), until}
+		after := ""
+		if r.mode == "--after" {
+			if r.after != "0" && !valid_turn(r.after) {fail(c, "invalid event cursor", 2); return}
+			after = keep(r.after)
+			event_watchers += 1
+		}
+		c.state = Observing{keep(id), after, until}
 		wake(c, true)
 		return
 	}
 	c.state = Waiting {
 		operator = r.sender == "",
+		result   = r.mode == "--result",
 		refs     = make([dynamic]string, 0, len(r.args), heap),
 		deadline = until,
 	}
@@ -218,6 +244,40 @@ create :: proc(c: ^Client, r: Request) {
 		fail(c, "invalid executable or parent in this directory", 3)
 		return
 	}
+	switch r.driver {
+	case "acp", "codex", "claude", "pi":
+	case:
+		fail(c, "unknown driver", 2, .driver_unsupported); return
+	}
+	if r.fork_id != "" {
+		if r.driver != "codex" || r.source != "" {fail(c, "invalid native fork", 2); return}
+		src := one(
+			`select s.driver,s.native,s.program,s.status,can_load,
+			(select status from turns where id=s.id order by turn desc limit 1) latest
+			from visible s where id=? and cwd=?`,
+			r.fork_id,
+			r.cwd,
+		)
+		if src == nil {fail(c, "unknown fork source", 3, .session_not_found); return}
+		if src["driver"] != "codex" || src["program"] != r.args[0] || src["can_load"] != "1" {
+			fail(
+				c,
+				"fork requires a persistent thread from this native Codex executable",
+				1,
+				.driver_unsupported,
+			); return
+		}
+		if (src["status"] != "idle" && src["status"] != "offline") ||
+		   src["latest"] != "done" ||
+		   closing(r.fork_id) {
+			fail(
+				c,
+				"fork requires a settled session with a completed latest turn",
+				1,
+				.session_busy,
+			); return
+		}
+	}
 	context_packet := ""
 	if r.source != "" {
 		p := packet(r, r.source)
@@ -230,12 +290,14 @@ create :: proc(c: ^Client, r: Request) {
 	id := one("select lower(hex(randomblob(8))) id")["id"]
 	query("begin")
 	query(
-		"insert into sessions(id,cwd,parent,program,argv,commands) values(?,?,?,?,?,'')",
+		"insert into sessions(id,cwd,parent,program,argv,driver,fork_id,commands) values(?,?,?,?,?,?,?,'')",
 		id,
 		r.cwd,
 		r.parent,
 		r.args[0],
 		encode(r.args),
+		r.driver,
+		r.fork_id,
 	)
 	if r.model != "" || r.effort != "" {
 		query(
@@ -250,7 +312,7 @@ create :: proc(c: ^Client, r: Request) {
 	if context_packet != "" {ref = enqueue(id, r.sender, context_packet)}
 	query("commit")
 	if launch(session(id, r.cwd), r.environment) == nil {
-		why := "cannot launch ACP process"
+		why := "cannot launch harness"
 		err := problem(.launch_failed, why)
 		query("begin")
 		query(
@@ -405,7 +467,7 @@ handle :: proc(c: ^Client, r: Request) {
 	switch r.cmd {
 	case "ls":
 		rows := query(
-			`select id,parent,program,status,can_load,error reason,failure,
+			`select id,driver,parent,program,status,can_load,error reason,failure,
 			(select count(*) from turns t where t.id=s.id and t.status='queued') queued,
 			(select max(turn) from turns t where t.id=s.id) latest
 			from visible s where cwd=? order by created desc`,
@@ -422,7 +484,7 @@ handle :: proc(c: ^Client, r: Request) {
 		s: Row
 		if r.cmd == "read" {
 			s = one(
-				"select id,native,status,error reason,failure,commands,protocol,can_load,model,effort from visible left join settings using(id) where id=? and cwd=?",
+				"select id,native,driver,fork_id,status,error reason,failure,commands,protocol,can_load,model,effort from visible left join settings using(id) where id=? and cwd=?",
 				r.id,
 				r.cwd,
 			)

@@ -67,7 +67,8 @@ commit_mailbox :: proc(x: ^Agent) {
 			turn   = num(t["turn"]),
 			answer = make([dynamic]byte, 0, 0, heap),
 		}
-		if x.protocol == 2 {active(x).foreground = new(Foreground, heap)}
+		if x.driver != .acp {native_prompt(x, t["prompt"]); return}
+		if x.protocol == 2 {active(x).progress = new(Foreground, heap)}
 		request(
 			x,
 			"session/prompt",
@@ -80,7 +81,8 @@ commit_mailbox :: proc(x: ^Agent) {
 	}
 }
 
-permission_result :: proc(x: ^Agent, id: Val, option: string) {
+permission_result :: proc(x: ^Agent, id: Val, option: string, params: Obj = nil) {
+	if x.driver != .acp {native_choice(x, id, option, params); return}
 	outcome := Obj {
 		"outcome" = "cancelled",
 	}
@@ -106,6 +108,7 @@ cancel :: proc(x: ^Agent, work: Running) {
 	query("delete from pending where id=?", x.sid)
 	event(x.sid, dec(work.turn), "cancelling")
 	query("commit")
+	if x.driver != .acp {native_cancel(x); return}
 	write_line(
 		&x.io,
 		encode(
@@ -132,13 +135,17 @@ inbound :: proc(x: ^Agent, method: string, id: Val, params: Obj) {
 		)
 		return
 	}
+	record_permission(x, id, params)
+}
+
+record_permission :: proc(x: ^Agent, id: Val, params: Obj) {
 	work, running := x.state.(Running)
 	if !running || str(params["sessionId"]) != x.native {
 		permission_result(x, id, "")
 		return
 	}
 	if one("select ticket from pending where id=? and rpc=?", x.sid, encode(id)) != nil {
-		disconnect(x, "duplicate ACP permission id")
+		disconnect(x, "duplicate permission id")
 		return
 	}
 	body := encode(params)
@@ -187,7 +194,7 @@ withdraw_permission :: proc(x: ^Agent, rpc: Val) {
 		encode(Obj{"ticket" = p["ticket"]}),
 	)
 	query("commit")
-	permission_result(x, rpc, "")
+	if x.driver == .acp {permission_result(x, rpc, "")}
 }
 
 select_option :: proc(c: ^Client, x: ^Agent, r: Choice) {
@@ -214,7 +221,7 @@ select_option :: proc(c: ^Client, x: ^Agent, r: Choice) {
 			encode(Obj{"ticket" = r.ticket, "option" = r.option}),
 		)
 		query("commit")
-		permission_result(x, decode(t["rpc"]), r.option)
+		permission_result(x, decode(t["rpc"]), r.option, obj(decode(t["params"])))
 		reply(c, Obj{"status" = "selected", "ticket" = r.ticket})
 		return
 	}
@@ -253,7 +260,7 @@ update :: proc(x: ^Agent, params: Obj) {
 	// to a turn. Never persist thought chunks, raw tool arguments or diffs.
 	work := active(x)
 	if work == nil {return}
-	if work.foreground != nil {
+	if _, v2 := work.progress.(^Foreground); v2 {
 		switch kind {
 		case "user_message", "user_message_chunk", "agent_message", "agent_message_chunk":
 			foreground_message(x, u, kind)

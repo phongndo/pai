@@ -102,7 +102,7 @@ reconcile :: proc(x: ^Agent, f: ^Foreground) {
 }
 
 prompt_reply :: proc(x: ^Agent, res, err: Obj) {
-	f := active(x).foreground
+	f := active(x).progress.(^Foreground) or_else nil
 	if f == nil {
 		reason := str(res["stopReason"])
 		if reason == "" && err == nil {disconnect(x, "missing ACP stopReason"); return}
@@ -128,7 +128,7 @@ foreground_state :: proc(x: ^Agent, u: Obj) {
 		if state != "idle" {disconnect(x, "unowned ACP foreground work", .session_busy)}
 		return
 	}
-	f := work.foreground
+	f := work.progress.(^Foreground)
 	switch state {
 	case "running", "requires_action":
 		if _, ended := f.activity.(Ended);
@@ -146,7 +146,7 @@ foreground_state :: proc(x: ^Agent, u: Obj) {
 }
 
 foreground_message :: proc(x: ^Agent, u: Obj, kind: string) {
-	f := active(x).foreground
+	f := active(x).progress.(^Foreground) or_else nil
 	id := str(u["messageId"])
 	if !valid_selection(id) {disconnect(x, "invalid ACP message id"); return}
 	if kind == "user_message" || kind == "user_message_chunk" {

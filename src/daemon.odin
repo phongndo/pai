@@ -33,13 +33,14 @@ Starting :: struct {
 	sid, ref: string,
 }
 Waiting :: struct {
-	refs:     [dynamic]string,
-	operator: bool,
-	deadline: int,
+	refs:             [dynamic]string,
+	operator, result: bool,
+	deadline:         int,
 }
-Discovering :: struct {
-	sid:      string,
-	deadline: int,
+event_watchers: int
+Observing :: struct {
+	sid, after: string,
+	deadline:   int,
 }
 Writing :: struct {
 	deadline: int,
@@ -52,7 +53,7 @@ Client :: struct {
 		Starting,
 		Releasing,
 		Waiting,
-		Discovering,
+		Observing,
 		Writing,
 	},
 }
@@ -60,26 +61,33 @@ Client :: struct {
 Initializing :: struct {
 	deadline: int,
 }
+Opening_Stage :: enum {
+	Setup,
+	Model,
+	Effort,
+}
 Opening :: struct {
 	deadline: int,
 	can_load: bool,
-	legacy:   string,
+	snapshot: string,
 	updates:  [dynamic]string,
 	buffered: int,
-	stage:    enum {
-		Setup,
-		Model,
-		Effort,
-	},
+	stage:    Opening_Stage,
 }
 Awaiting_Commands :: struct {
 	deadline: int,
 }
 Idle :: struct {}
 Running :: struct {
-	turn:       int,
-	answer:     [dynamic]byte,
-	foreground: ^Foreground,
+	turn:     int,
+	answer:   [dynamic]byte,
+	// A nil progress record is the synchronous ACP v1 prompt.
+	progress: union {
+		^Foreground,
+		Codex_Work,
+		Pi_Work,
+		Claude_Work,
+	},
 }
 Cancelling :: struct {
 	work:     Running,
@@ -91,6 +99,7 @@ Agent :: struct {
 	sid, native: string,
 	rpc:         int,
 	protocol:    int,
+	driver:      Driver,
 	state:       union {
 		Initializing,
 		Opening,
@@ -147,7 +156,7 @@ deadline :: proc(peer: Peer) -> int {
 			return 0 // The adapter owns the setup deadline.
 		case Waiting:
 			return s.deadline
-		case Discovering:
+		case Observing:
 			return s.deadline
 		case Writing:
 			return s.deadline
@@ -167,8 +176,15 @@ deadline :: proc(peer: Peer) -> int {
 		case Idle:
 			return 0
 		case Running:
-			if s.foreground !=
-			   nil {if end, ok := s.foreground.activity.(Ended); ok {return end.deadline}}
+			switch progress in s.progress {
+			case ^Foreground:
+				if end, ok := progress.activity.(Ended); ok {return end.deadline}
+			case Pi_Work:
+				return progress.deadline
+			case Codex_Work:
+				return progress.deadline
+			case Claude_Work, nil:
+			}
 			return 0
 		case nil:
 			return -1
@@ -204,7 +220,8 @@ release_wait :: proc(c: ^Client) {
 	case Starting:
 		delete(s.sid, heap)
 		delete(s.ref, heap)
-	case Discovering:
+	case Observing:
+		if s.after != "" {event_watchers -= 1; delete(s.after, heap)}
 		delete(s.sid, heap)
 	case Waiting:
 		for ref in s.refs {delete(ref, heap)}
@@ -268,7 +285,10 @@ disconnect :: proc(peer: Peer, why: string, fault := Fault.protocol_error, rpc: 
 
 launch :: proc(s: Row, environment: []string) -> ^Agent {
 	argv, envp: [dynamic]cstring
+	driver, ok := driver_kind(s["driver"])
+	if !ok {return nil}
 	for a in arr(decode(s["argv"])) {append(&argv, cs(str(a)))}
+	provisional := native_args(driver, s, &argv)
 	if len(argv) == 0 {return nil}
 	append(&argv, nil)
 	for e in environment {
@@ -314,7 +334,9 @@ launch :: proc(s: Row, environment: []string) -> ^Agent {
 	x.pid = pid
 	x.sid = keep(s["id"])
 	x.native = keep(s["native"])
+	x.driver = driver
 	x.state = Initializing{ms() + 60000}
+	if driver != .acp {native_start(x, provisional); return x}
 	request(
 		x,
 		"initialize",
@@ -357,7 +379,7 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 	n := p.read(io.fd, &buf[0], len(buf))
 	if n < 0 && transient() {return}
 	if n <= 0 {
-		disconnect(peer, "ACP subprocess disconnected", .transport_error)
+		disconnect(peer, "harness disconnected", .transport_error)
 		return
 	}
 	start := len(io.input)
@@ -395,12 +417,12 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 		case ^Agent:
 			if len(line) == 0 {continue}
 			m := obj(decode(line))
-			if tool_progress(x, m, &batch) {continue}
+			if x.driver == .acp && tool_progress(x, m, &batch) {continue}
 			if batch {query("commit"); batch = false}
-			receive(x, m)
+			if x.driver == .acp {receive(x, m)} else {native_receive(x, m)}
 			if x.state == nil {return}
 			if len(io.output) - io.sent >
-			   MAX_FRAME {disconnect(x, "ACP write backlog exceeded"); return}
+			   MAX_FRAME {disconnect(x, "harness write backlog exceeded"); return}
 		}
 	}
 	if batch {query("commit")}
@@ -533,7 +555,7 @@ serve :: proc() {
 			if at := deadline(peer); at > 0 && now >= at {
 				if c, ok := peer.(^Client); ok {
 					_, waiting := c.state.(Waiting)
-					_, discovering := c.state.(Discovering)
+					_, discovering := c.state.(Observing)
 					if waiting || discovering {
 						fail(c, "wait timed out", 4, .wait_timeout)
 						continue
@@ -549,7 +571,7 @@ serve :: proc() {
 						continue
 					}
 				}
-				disconnect(peer, "ACP deadline expired", .agent_timeout)
+				disconnect(peer, "harness deadline expired", .agent_timeout)
 			}
 		}
 		if .IN in fds[0].revents {

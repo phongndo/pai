@@ -135,6 +135,14 @@ open_store :: proc() {
 		query("alter table turns add column failure text default ''")
 		query("alter table events add column data text default ''")
 	}
+	if one("select name from pragma_table_info('sessions') where name='driver'") == nil {
+		query(
+			"alter table sessions add column driver text not null default 'acp' check(driver in ('acp','codex','claude','pi'))",
+		)
+	}
+	if one("select name from pragma_table_info('sessions') where name='fork_id'") == nil {
+		query("alter table sessions add column fork_id text not null default ''")
+	}
 	query(
 		"update sessions set failure=? where status not in ('offline','failed')",
 		encode(problem(.transport_error, "daemon restarted")),
@@ -175,7 +183,7 @@ open_store :: proc() {
 		-- Session availability belongs to the session. Active work and permission
 		-- status are projections, never a second writable copy of a turn state.
 		create temp view visible as
-			select s.rowid created,s.id,s.native,s.parent,s.cwd,s.program,s.error,s.failure,s.protocol,s.can_load,s.commands,
+			select s.rowid created,s.id,s.native,s.parent,s.fork_id,s.cwd,s.program,s.error,s.failure,s.driver,s.protocol,s.can_load,s.commands,
 			case when exists (select 1 from pending p where p.id=s.id) then 'permission'
 			else coalesce((select status from turns t where t.id=s.id
 				and t.status in ('running','cancelling')),s.status) end as status
@@ -199,7 +207,8 @@ event :: proc(id, turn, kind: string, detail := "", data := "") {
 		detail,
 		data,
 	)
-	if kind != "tool_call" && kind != "tool_call_update" {dirty[strings.clone(id)] = true}
+	if event_watchers > 0 ||
+	   (kind != "tool_call" && kind != "tool_call_update") {dirty[strings.clone(id)] = true}
 }
 
 session :: proc(id, cwd: string) -> Row {
@@ -236,7 +245,7 @@ outcomes := [Outcome]string {
 finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string, failure := "") {
 	t := dec(work.turn)
 	status := outcomes[outcome]
-	if f := work.foreground; f != nil {
+	if f, ok := work.progress.(^Foreground); ok {
 		for m in f.messages {append(&work.answer, ..m.text[:])}
 
 	}
@@ -251,7 +260,8 @@ finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string, fail
 	)
 	query("delete from pending where id=?", x.sid)
 	event(x.sid, t, status, reason)
-	if work.foreground != nil {release_foreground(work.foreground)}
+	if f, ok := work.progress.(^Foreground); ok {release_foreground(f)}
+	if t, ok := work.progress.(Codex_Work); ok {delete(t.id, heap)}
 	delete(work.answer)
 	x.state = Idle{}
 }

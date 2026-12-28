@@ -34,7 +34,7 @@ if zmodload -F zsh/net/socket b:zsocket && zmodload -F zsh/stat b:zstat &&
     {
       setopt localtraps
       trap '' PIPE
-      if syswrite -o $fd "P2 $#body"$'\n'"$body"; then
+      if syswrite -o $fd "P3 $#body"$'\n'"$body"; then
         while sysread -i $fd -s 65536 piece; do reply+=$piece; done
         if [[ $reply[-3,-1] == $'\0'[0-6][oe] ]]; then
           if [[ $reply[-1] == e ]]; then

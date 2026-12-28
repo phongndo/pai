@@ -163,7 +163,7 @@ configure_session :: proc(
 				)
 				if len(snapshot) >
 				   262144 {disconnect(x, "legacy options exceed 256 KiB", .resource_limit); return false}
-				next.legacy = keep(snapshot)
+				next.snapshot = keep(snapshot)
 				params = Obj {
 					"sessionId" = x.native,
 					"modelId"   = value,
@@ -218,18 +218,33 @@ capabilities :: proc(s: Row) -> Obj {
 		model, effort = "unsupported", "unsupported"
 		if s["model"] != "" {model = "supported"}
 		if s["effort"] != "" {effort = "supported"}
+		if s["driver"] != "acp" && (model == "unsupported" || effort == "unsupported") {
+			for item in arr(decode(one("select options from settings where id=?", s["id"])["options"])) {
+				o := obj(item)
+				if len(arr(o["values"])) == 0 {continue}
+				switch str(o["category"]) {
+				case "thought_level":
+					effort = "supported"
+				case "model":
+					model = "supported"
+				}
+			}
+		}
 	}
 	return Obj {
 		"id" = s["id"],
 		"status" = s["status"],
 		"live" = live,
-		"protocol" = i64(protocol),
+		"driver" = s["driver"],
+		"protocol" = i64(protocol) if s["driver"] == "acp" else nil,
 		"resume" = resume,
 		"cancel" = cancel,
 		"commands" = discovery(s),
 		"model_selection" = model,
 		"effort_selection" = effort,
-		"permissions" = "operator_once",
+		"permissions" = "native_policy" if s["driver"] == "pi" else "operator_once",
+		"usage_events" = "unsupported" if s["driver"] == "acp" else "supported",
+		"fork" = "supported" if s["driver"] == "codex" && resume == "supported" else "unsupported",
 		"steer" = "unsupported",
 	}
 }

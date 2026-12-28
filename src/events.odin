@@ -64,6 +64,10 @@ history :: proc(id, turn: string) -> Obj {
 		turn,
 		turn,
 	)
+	return Obj{"events" = event_rows(rows[:])}
+}
+
+event_rows :: proc(rows: []Row) -> Arr {
 	events := make(Arr, 0, len(rows))
 	for r in rows {
 		kind := r["kind"]
@@ -83,6 +87,8 @@ history :: proc(id, turn: string) -> Obj {
 				}
 				detail = clip(strings.join(fields, " "), 512)
 			}
+		case "usage":
+			category = "usage"
 		case "plan", "plan_update", "plan_removed":
 			category = "progress"
 		case "permission", "permission_cancelled", "selected":
@@ -108,5 +114,5 @@ history :: proc(id, turn: string) -> Obj {
 			},
 		)
 	}
-	return Obj{"events" = events}
+	return events
 }

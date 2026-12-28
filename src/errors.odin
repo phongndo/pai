@@ -11,6 +11,8 @@ Fault :: enum {
 	invalid_request,
 	daemon_incompatible,
 	harness_not_found,
+	driver_unsupported,
+	native_error,
 	executable_not_found,
 	session_not_found,
 	turn_not_found,

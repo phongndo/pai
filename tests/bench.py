@@ -33,7 +33,7 @@ def submit(**kwargs):
     sock = socket.socket(socket.AF_UNIX)
     sock.settimeout(10)
     sock.connect("pai.sock")
-    kwargs["cmd"] = "2/" + kwargs["cmd"]
+    kwargs["cmd"] = "3/" + kwargs["cmd"]
     sock.sendall(json.dumps({"cwd": os.getcwd(), "limit": 1, **kwargs}).encode() + b"\n")
     return sock
 

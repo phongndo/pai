@@ -1,4 +1,4 @@
-"""Opt-in conformance test for real, locally installed ACP servers. No auto-approval."""
+"""Opt-in conformance test for real, locally installed harnesses. No auto-approval."""
 import argparse
 import json
 import os
@@ -72,10 +72,14 @@ def check(exe, launch, prompt, model, effort, custom=None):
             sid = created["id"]
             report["new"] = "ok"
             caps = call("read", sid, "--capabilities")[1]
-            assert caps["live"] and caps["id"] == sid and caps["protocol"] in (1, 2)
-            assert caps["permissions"] == "operator_once" and caps["cancel"] == "supported"
+            assert caps["live"] and caps["id"] == sid and caps["driver"] == created["driver"]
+            if caps["driver"] == "acp":
+                assert caps["protocol"] in (1, 2)
+            else:
+                assert caps["protocol"] is None
+            assert caps["permissions"] == ("native_policy" if caps["driver"] == "pi" else "operator_once") and caps["cancel"] == "supported"
             assert (caps["resume"] == "supported") == (created["can_load"] == "1")
-            report.update({k: caps[k] for k in ("protocol", "model_selection", "effort_selection")})
+            report.update({k: caps[k] for k in ("driver", "protocol", "model_selection", "effort_selection")})
             config = call("read", sid, "--config")[1]
             assert all(o["category"] in ("model", "thought_level") for o in config["options"])
             assert all(config[k] == created[k] for k in ("model", "effort"))
@@ -134,6 +138,7 @@ def check(exe, launch, prompt, model, effort, custom=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prompt", action="store_true", help="send up to two real, potentially billable prompts")
+    parser.add_argument("--driver", choices=["native", "acp"], help="require one driver family")
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("pai", type=Path)
@@ -150,7 +155,8 @@ if __name__ == "__main__":
         parser.error("no installed harnesses found")
     failed = False
     for name in names:
-        result = check(exe, [name], args.prompt, args.model, args.effort, custom.get(name))
+        launch = [name, "--driver", args.driver] if args.driver else [name]
+        result = check(exe, launch, args.prompt, args.model, args.effort, custom.get(name))
         print(json.dumps(result), flush=True)
         failed |= (result.get("new") != "ok" or "error" in result or "close" in result or
                    result.get("load") not in ("ok", "unsupported") or

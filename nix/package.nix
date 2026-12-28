@@ -28,7 +28,7 @@ let
 in
 stdenv.mkDerivation {
   pname = "pai";
-  version = "0.2.1";
+  version = "0.3.0";
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
@@ -48,11 +48,11 @@ stdenv.mkDerivation {
         cp ${lib.getLib sqlite}/lib/libsqlite3.dylib libsqlite3.dylib
         chmod u+w libsqlite3.dylib
         install_name_tool -id /usr/lib/libsqlite3.dylib libsqlite3.dylib
-        odin build . -out:pai -o:size -source-code-locations:filename -extra-linker-flags:"-L$PWD -Wl,-x"
+        odin build . -vet -out:pai -o:size -source-code-locations:filename -extra-linker-flags:"-L$PWD -Wl,-x"
       ''
     else
       ''
-        odin build . -out:pai -o:size -source-code-locations:filename -define:STATIC_SQLITE=true \
+        odin build . -vet -out:pai -o:size -source-code-locations:filename -define:STATIC_SQLITE=true \
           -extra-linker-flags:"${lib.getLib smallSQLite}/lib/libsqlite3.a -static -Wl,-s,--gc-sections -L${glibc.static}/lib -lm"
       '';
   installPhase = ''

@@ -12,12 +12,13 @@ import "core:unicode/utf8"
 
 // Prefix the verb so an old daemon cannot execute a newer request using
 // different semantics. No handshake or extra round trip on the hot path.
-WIRE :: "2/"
+WIRE :: "3/"
 Request :: struct {
+	driver, fork_id:                       string `json:",omitempty"`,
 	cmd, cwd:                              string,
 	sender, id, turn:                      string `json:",omitempty"`,
 	message, parent, source, key:          string `json:",omitempty"`,
-	mode, option, ticket:                  string `json:",omitempty"`,
+	mode, option, ticket, after:           string `json:",omitempty"`,
 	objective, decisions, artifacts, open: string `json:",omitempty"`,
 	model, effort:                         string `json:",omitempty"`,
 	limit, timeout:                        int,

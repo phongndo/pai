@@ -61,10 +61,13 @@ presets := [?][2]string {
 }
 
 Harness :: struct {
-	name:              string,
-	aliases, argv:     []string,
-	custom, installed: bool,
-	successor:         string,
+	name:                            string,
+	aliases, argv:                   []string,
+	custom, installed:               bool,
+	successor:                       string,
+	driver:                          string,
+	native_argv, acp_argv:           []string,
+	native_installed, acp_installed: bool,
 }
 
 matches :: proc(h: Harness, name: string) -> bool {
@@ -166,18 +169,58 @@ catalog :: proc() -> (entries: [dynamic]Harness) {
 resolve :: proc(name, cwd: string) -> string {
 	path := executable(name, strings.split(env("PATH"), ":"))
 	if path ==
-	   "" {die(cat("ACP executable not found or not executable: ", name), 2, .executable_not_found)}
+	   "" {die(cat("executable not found or not executable: ", name), 2, .executable_not_found)}
 	if strings.has_prefix(path, "/") {return path}
 	return cat(cwd, "/", path)
 }
 
-launch_args :: proc(name: string, extra: []string) -> []string {
+// Explicit adapter aliases always keep the original ACP command. Select
+// once on the client. The daemon persists both the driver and the argv.
+describe :: proc(h: Harness, dirs: []string) -> Harness {
+	item := h
+	item.acp_argv = h.argv
+	item.acp_installed = executable(h.argv[0], dirs) != ""
+	item.driver = "acp"
+	item.installed = item.acp_installed
+	switch h.name {
+	case "codex":
+		item.native_argv = strings.split("codex app-server", " ")
+	case "pi":
+		item.native_argv = strings.split("pi --mode rpc", " ")
+	case "claude":
+		item.native_argv = strings.split(
+			"claude -p --verbose --input-format stream-json --output-format stream-json --permission-prompt-tool stdio",
+			" ",
+		)
+	}
+	if len(item.native_argv) > 0 && executable(h.name, dirs) != "" {
+		item.native_installed = true
+		// Preserve an existing ACP setup unless native is explicitly requested.
+		if !item.acp_installed {
+			item.driver = h.name
+			item.argv = item.native_argv
+			item.installed = true
+		}
+	}
+	return item
+}
+
+launch_args :: proc(name: string, extra: []string, choice: string) -> ([]string, string) {
 	for h in catalog() {
 		if matches(h, name) {
+			info := describe(h, strings.split(env("PATH"), ":"))
+			if choice == "native" && (len(info.native_argv) == 0 || name != h.name) {
+				die("no native driver for this name", 2, .driver_unsupported)
+			}
+			if choice == "native" || (choice == "" && name == h.name && info.driver != "acp") {
+				if len(extra) >
+				   0 {die("native drivers manage launch flags, use --model or --effort")}
+				return info.native_argv, h.name
+			}
 			args := make([]string, len(h.argv) + len(extra))
 			copy(args, h.argv)
 			copy(args[len(h.argv):], extra)
-			return args
+			return args, "acp"
 		}
 	}
 	die(
@@ -195,8 +238,7 @@ list_harnesses :: proc(installed_only: bool) {
 	dirs := strings.split(env("PATH"), ":")
 	rows: [dynamic]Harness
 	for h in catalog() {
-		item := h
-		item.installed = executable(h.argv[0], dirs) != ""
+		item := describe(h, dirs)
 		if !item.installed && installed_only {continue}
 		// A successor may use different accounts and native session IDs.
 		// This hint is for discovery only. Never redirect launches or resumes.
@@ -215,7 +257,7 @@ list_harnesses :: proc(installed_only: bool) {
 				"%-14s %-8s %s%s\n",
 				item.name,
 				"found" if item.installed else "missing",
-				encode(item.argv),
+				cat(item.driver, " ", encode(item.argv)),
 				hint,
 			)
 		}

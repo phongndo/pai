@@ -19,6 +19,8 @@ skill_targets := [?]Skill_Target {
 	{"pi", ".pi/agent", "PI_CODING_AGENT_DIR", "skills"},
 	{"agy", ".gemini", "", "config/skills"},
 	{"opencode", ".config", "XDG_CONFIG_HOME", "opencode/skills"},
+	{"fx", ".fx", "", "skills"},
+	{"grok", ".grok", "", "skills"},
 	{"shared", ".agents", "", "skills"},
 }
 
@@ -113,6 +115,17 @@ skill_dir :: proc(t: Skill_Target) -> string {
 	return cat(base, "/", t.path, "/pai")
 }
 
+skill_status :: proc(dir: string) -> string {
+	switch status := skill_file(dir, false, true); status {
+	case "would_install":
+		return "absent"
+	case "would_update":
+		return "outdated"
+	case:
+		return status
+	}
+}
+
 skill_cli :: proc(args: []string) {
 	if len(args) < 2 || args[1] != "skill" {die("expected install skill or uninstall skill")}
 	if !strings.has_prefix(env("HOME"), "/") {die("set an absolute HOME")}
@@ -137,7 +150,10 @@ skill_cli :: proc(args: []string) {
 		   !p.isatty(0) ||
 		   !p.isatty(1) {die("specify targets, see pai install skill --list")}
 		fmt.println("Pai skill ·", args[0], "· shared affects all readers of ~/.agents/skills")
-		for t, i in skill_targets {fmt.printf("  %d  %-10s %s\n", i + 1, t.name, skill_dir(t))}
+		for t, i in skill_targets {
+			dir := skill_dir(t)
+			fmt.printf("  %d  %-10s %-10s %s\n", i + 1, t.name, skill_status(dir), dir)
+		}
 		fmt.print("Choose names or numbers separated by spaces (Enter cancels) > ")
 		buf: [256]byte
 		n := p.read(0, &buf[0], len(buf))
@@ -159,14 +175,9 @@ skill_cli :: proc(args: []string) {
 	for t, i in skill_targets {
 		if !selected[i] && !list {continue}
 		dir := skill_dir(t)
-		status := skill_file(dir, remove, dry || list)
-		if list {
-			if status == "would_install" {status = "absent"}
-			if status == "would_remove" {status = "installed"}
-			if status == "would_update" {status = "outdated"}
-		} else if status == "conflict" ||
-		   status == "error" ||
-		   status == "invalid_path" {failed = true}
+		status := skill_status(dir) if list else skill_file(dir, remove, dry)
+		if !list &&
+		   (status == "conflict" || status == "error" || status == "invalid_path") {failed = true}
 		path := cat(dir, "/SKILL.md")
 		append(
 			&rows,

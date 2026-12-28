@@ -59,7 +59,7 @@ hold_update :: proc(x: ^Agent, params: Obj, kind: string) {
 free_opening :: proc(s: Opening) {
 	for frame in s.updates {delete(frame, heap)}
 	delete(s.updates)
-	delete(s.legacy, heap)
+	delete(s.snapshot, heap)
 }
 
 command_snapshot :: proc(x: ^Agent, raw: Val) -> string {
@@ -117,8 +117,8 @@ opened :: proc(x: ^Agent, response: Obj) {
 	if commands != nil {
 		query("update sessions set commands=? where id=?", command_snapshot(x, commands), x.sid)
 	}
-	if s.legacy != "" {
-		previous := obj(decode(s.legacy))
+	if s.snapshot != "" {
+		previous := obj(decode(s.snapshot))
 		if !("models" in res) {
 			models := obj(previous["models"])
 			models["currentModelId"] =

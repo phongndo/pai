@@ -2,7 +2,8 @@
 
 Pai gives a native coding agent a durable local address, a FIFO mailbox and a history
 of turns. It's a single Odin executable. The first caller starts a per-user daemon.
-Pai negotiates [ACP v1](https://agentclientprotocol.com/protocol/v1/transports) or the
+Pai talks directly to Codex App Server, Claude Code and Pi, and negotiates
+[ACP v1](https://agentclientprotocol.com/protocol/v1/transports) or the
 [ACP v2 preview](https://agentclientprotocol.com/protocol/v2/migration) over stdio.
 Scripts and other agents use the same six CLI commands.
 
@@ -14,13 +15,11 @@ export PATH="$PWD/result/bin:$PATH"
 pai ls --harnesses --installed
 worker=$(pai new codex)
 turn=$(pai send "$worker" 'Review src/store.odin for restart races. No edits. Cite line numbers.')
-pai wait "$turn" --timeout 120
-pai read "$turn"
+pai wait "$turn" --result --timeout 120
 ```
 
-Choose an installed, authenticated [ACP command](https://agentclientprotocol.com/get-started/agents).
-The example uses the Codex adapter. Substitute `agy`, `fx`, `claude`, `pi` or
-`opencode` to use another harness. Pai does not install programs or log you in.
+Choose an installed harness and log in through its native CLI. Substitute `agy`, `fx`, `claude`, `pi` or
+`opencode` to use another harness. Pai does not install harnesses or log you in.
 
 To try this checkout without a provider, run the following in `nix develop`.
 
@@ -38,12 +37,91 @@ package is statically linked, including SQLite. Packaged builds retain diagnosti
 filenames without embedding temporary build directories or the Odin toolchain
 path. Check the runtime closure with `nix path-info -Sh ./result`
 and verify the build with `nix build --rebuild`.
-The optional [Agent Skill](skills/pai/SKILL.md) ships in `result/share/pai/skills/pai/`.
-Copy that directory to the harness's skill search path. Pai never edits the harness's configuration.
+
+## Install or remove Pai's skill
+
+Run `pai install skill` in a terminal. Choose names or numbers separated by
+spaces. Press Enter on an empty line to cancel. `pai uninstall skill` uses the
+same picker. Each path shows its current status. Neither command needs a
+daemon, Node, a package manager or a network connection.
+
+```sh
+pai install skill --list
+pai install skill codex claude agy pi
+pai --json install skill fx grok --dry-run
+pai uninstall skill claude
+```
+
+Named targets work unattended. With `--json` or redirected input, specify
+targets or `--list`. A successful batch reports each path in `.targets[]`.
+A conflict exits 1 and includes per-target results. Other selected targets
+may succeed. Repeating a command is safe.
+
+| Target | User skill directory |
+| --- | --- |
+| `codex` | `$CODEX_HOME/skills`, default `~/.codex/skills` |
+| `claude` | `$CLAUDE_CONFIG_DIR/skills`, default `~/.claude/skills` |
+| `pi` | `$PI_CODING_AGENT_DIR/skills`, default `~/.pi/agent/skills` |
+| `agy` | `~/.gemini/config/skills` |
+| `fx` | `~/.fx/skills` |
+| `grok` | `~/.grok/skills` |
+| `opencode` | `$XDG_CONFIG_HOME/opencode/skills`, default `~/.config/opencode/skills` |
+| `shared` | `~/.agents/skills`, visible to all readers |
+
+Pai installs its embedded [SKILL.md](skills/pai/SKILL.md) under `pai/` in the
+chosen directories. It updates and removes only copies with an intact Pai
+marker and checksum. It skips conflicting files and symlinks. Uninstall
+leaves unrelated files and directories intact. Some harnesses also scan
+other tools' directories. Choosing where to write does not guarantee exclusive
+visibility. The skill teaches the CLI. Keep the binary on PATH for the agent.
+
+## Call Pai from a program
+
+Use an argument array with `--json` first. Capture stdout even for a nonzero exit.
+`pai --json --help` lists commands, usage and exit codes. A turn reference stays
+valid across processes and daemon restarts.
+
+```python
+import json
+import subprocess
+
+def pai(*args, text=None):
+    p = subprocess.run(["pai", "--json", *args], text=True, input=text,
+                       capture_output=True)
+    return p.returncode, json.loads(p.stdout)
+
+code, worker = pai("new", "codex", "--driver", "native")
+if code:
+    raise SystemExit(worker["error"]["code"])
+code, receipt = pai("send", worker["id"], "--key", "review-42", "-",
+                    text="Review src/store.odin. No edits. Cite lines.")
+if code:
+    raise SystemExit(receipt["error"]["code"])
+ref = receipt["ref"]
+code, result = pai("wait", ref, "--result", "--timeout", "120")
+if code == 0:
+    print(result["result"])
+elif code == 6:
+    print("Ask the operator to inspect", result["ref"], result["ticket"])
+else:
+    print(ref, result["error"]["code"])
+```
+
+Keep `ref` when a wait times out and wait again. A retry key is local to a
+session and sender. Persist the worker ID with the key when retrying a send.
+Use `stop ID --close` when finished with a live worker.
+
+For progress, call `pai --json wait ID --after 0 --timeout 60`. It returns 1–50
+events in ascending sequence order and the last sequence as `.cursor`. Supply
+that cursor to the next `--after` on the same mailbox. An empty page blocks.
+Timeout leaves your cursor unchanged. To start at the current end, use the
+newest `.events[0].seq` from `read ID --events`. A page can include other turns.
+An event wait returns 0 on delivery, even for a failed turn. Use a turn wait for
+the outcome and any live operator ticket.
 
 ## Faster calls from Zsh
 
-With Pai 0.2.1 on PATH, load the integration once in an existing Zsh.
+With the matching Pai executable on PATH, load the integration once in an existing Zsh.
 
 ```zsh
 eval "$(pai --shell zsh)"
@@ -91,19 +169,52 @@ still pays process startup costs. In a separate single x86-64 Linux run,
 
 ## Using another harness
 
-`pai ls --harnesses` shows known names and the exact argument vectors. Add
+`pai ls --harnesses` shows known names and base argument vectors. Add
 `--installed` to show only programs found on PATH. This works offline, starts
 no daemon and executes none of the listed programs. `installed` only checks the
 launch executable. Check that it's the expected program, particularly for short
 names such as Vercel's `fx`. Adapters may require a separate CLI, environment
 settings and a provider login. Actual capabilities are negotiated on connection.
 
+### Choosing a driver
+
+```sh
+pai new codex --driver native
+pai new claude --driver acp
+pai --json ls --harnesses --installed
+```
+
+| Shortcut | Direct interface | ACP adapter |
+| --- | --- | --- |
+| `codex` | [`codex app-server`](https://developers.openai.com/codex/app-server/) | `codex-acp` |
+| `claude` | [Claude Code](https://code.claude.com/docs/en/cli-reference) bidirectional stream JSON | `claude-agent-acp` |
+| `pi` | `pi --mode rpc` with prompt dispositions and `agent_settled` | `pi-acp` |
+
+For a short name with both installed, Pai preserves the existing ACP setup.
+With only the native CLI installed, it launches the direct driver. Use
+`--driver native` or `--driver acp` to pin the choice for new work. An explicit
+adapter alias such as `codex-acp` always selects ACP. No driver retries through
+another. Existing sessions retain the original executable, arguments and driver.
+Discovery returns `driver`, `native_installed`, `acp_installed`, `native_argv`
+and `acp_argv`. The selected driver is `codex`, `claude`, `pi` or `acp`.
+
+Direct drivers manage launch flags, cancellation, configuration, tool events
+and session IDs. Use `--model` and `--effort` with exact identifiers. Pi model
+IDs include the provider, e.g. `provider/model`. Codex reports models and effort
+choices from App Server. Claude reports applied settings and commands. Pi
+reports available models, the current thinking level and commands. The Codex
+driver exposes no slash commands. Use `--commands` to check each connection.
+
+Native `usage` events expose the input and output token counts the harness
+reports. The scope is `thread` for cumulative Codex snapshots, `turn` for Claude
+and `message` for Pi. Counts have different cache semantics and can be missing.
+Do not sum cumulative snapshots or use them for billing.
+
+Other harnesses use their own ACP command or a separate adapter.
+
 | Shortcut | Local command |
 | --- | --- |
-| `pai new claude` | `claude-agent-acp` from [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp) |
-| `pai new codex` | `codex-acp` |
 | `pai new agy` | `agy acp` or `antigravity acp` |
-| `pai new pi` | [`pi-acp`](https://www.npmjs.com/package/pi-acp) with `pi` installed |
 | `pai new grok` | [Grok Build](https://docs.grok.com/build/cli/headless-scripting#acp) via `grok agent stdio` |
 | `pai new fx` | `fx acp` from [Vercel FX](https://github.com/vercel-labs/fx) |
 | `pai new opencode` | `opencode acp` |
@@ -117,11 +228,11 @@ Discovery marks `gemini` and `cursor` as legacy. The JSON `successor` field name
 `agy` and `grok` respectively and is empty for other entries. These are suggestions.
 Pai keeps each original launch command and never switches a session to a different harness.
 
-The [built-in list](src/harnesses.odin) contains 48 launch commands. It recognizes
+The [built-in list](src/harnesses.odin) contains 48 harness presets. It recognizes
 all 46 [ACP registry](https://agentclientprotocol.com/get-started/registry) IDs
 checked on 2026-12-28. Kimi and OpenCode each have two IDs for one command.
 FX, Hermes, OpenClaw and OpenHands are additional entries. The list ships in
-the executable. It never fetches remote updates. Native flags go after `--`,
+the executable. It never fetches remote updates. Extra ACP launch flags go after `--`,
 for example `pai new fx -- --ask`. For a temporary Nix environment with the
 Codex and Pi adapters, run `nix shell nixpkgs#codex-acp nixpkgs#pi-acp`.
 The Claude adapter is available as `nixpkgs#claude-agent-acp` where unfree
@@ -129,8 +240,7 @@ packages are allowed.
 
 **Any ACP v1 or v2 stdio server can be tried immediately.** Run
 `pai new -- my-agent serve --acp` with the command documented by its author.
-There is no need to register it or modify Pai. A CLI's private RPC or JSON
-output mode needs an ACP adapter.
+There is no need to register it or modify Pai. Custom entries must speak ACP over stdio.
 
 For a reusable name, add an entry to `~/.pai/harnesses.json` (or
 `$PAI_HOME/harnesses.json`). Create the directory with mode 0700 if needed.
@@ -167,14 +277,14 @@ pai --json read "$worker" --capabilities
 pai --json read "$worker" --config
 ```
 
-Capabilities describe this connection. `live` reports availability and `protocol`
-records the last successfully opened session version (0 if unknown). Check `model_selection`,
+Capabilities describe this connection. `live` reports availability, `driver` the
+persisted integration and `protocol` the ACP version (0 if unknown, null for direct drivers). Check `model_selection`,
 `effort_selection`, `commands`, `cancel`, `resume` and `steer` before relying on a feature.
 `supported` means Pai has a route for that operation. `unsupported` means it has
 none with the current settings. `unknown` means there is no current evidence,
 for instance after disconnection. Command discovery can also be `pending`.
 The `resume` value survives disconnection and describes protocol support.
-A harness can still discard an empty session. Permissions are `operator_once`.
+A harness can still discard an empty session. Check `permissions`, `usage_events` and `fork` separately.
 Pai serializes prompts and does not steer a running turn.
 
 `--config` shows the last reported settings and advertised values for the
@@ -188,7 +298,7 @@ necessarily returning a fresh list. The JSON responses to `new`, `send --resume`
 ordinary `read` include `model` and `effort`. Empty fields mean unknown. The values
 describe the adapter's latest report. A combined option list above 64 KiB is omitted.
 
-Pai sets the model first because the effort choices may change. It checks the
+For ACP, Pai sets the model first because the effort choices may change. It checks the
 ACP response after each change. If an explicit choice is unsupported, ambiguous
 or unconfirmed, setup fails before any prompt is sent. Requested values are
 rechecked on native reload. Later native settings updates refresh the reported
@@ -204,9 +314,9 @@ mailbox. A reference such as `ec2be681300d4a45:7` selects one turn in it.
 
 | Command | Result |
 | --- | --- |
-| `pai new [--parent ID] NAME [--model ID] [--effort LEVEL] [-- ARGS...]` | Wait for ACP initialization and session creation, then print the Pai ID. |
+| `pai new [--parent ID] NAME [--model ID] [--effort LEVEL] [-- ARGS...]` | Wait for initialization and session creation, then print the Pai ID. |
 | `pai send ID [--key KEY] TEXT` | Persist one turn and print its reference. Use `-` to read stdin or `-- TEXT` for a flag-like argument. |
-| `pai wait REF... [--timeout SECONDS]` | Block on up to 64 turns. Return the first completion or blocker. A bare ID selects the latest turn at registration. |
+| `pai wait REF... [--result] [--timeout SECONDS]` | Block on up to 64 turns. Return the first completion or blocker. A bare ID selects the latest turn at registration. Add `--result` to fetch the answer in the same call. |
 | `pai read REF [--limit N]` | Read one exact turn or the latest 1–20 turns for a session, newest first. Default 1. |
 | `pai stop REF` | Withdraw a queued turn or request cancellation of an active one. A bare ID targets active work. Wait to confirm. |
 | `pai ls` | Discover sessions, status, parents and queue sizes in this directory. |
@@ -217,10 +327,12 @@ Use `.id` from new, `.ref` from send, `.status` and `.reason` from wait,
 `can_load` (0 or 1), sequence numbers and counts are strings. ACP payloads preserve
 their JSON types. The local socket protocol is internal.
 
-**Upgrading to 0.2.** The JSON error field changed from a string to an object.
+**Upgrading to 0.3.** The IPC version changed. Reload any Zsh integration
+after restarting the daemon. Older sessions keep ACP as their driver.
+The 0.2 release changed the JSON error field from a string to an object.
 Finish active turns and release adapters before replacing an older daemon
 (see the daemon replacement instructions below). A newer CLI refuses to
-execute requests through a 0.1 daemon. Startup migrates existing SQLite history
+execute requests through an older daemon. Startup migrates existing SQLite history
 and receipts in place. Old tool summaries keep their text without invented fields.
 
 ```json
@@ -238,7 +350,7 @@ agent's text as a provider error.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Operation succeeded. For send this is acceptance. For a turn wait it means ACP `end_turn`. Command waits return the advertisement. Verify the actual work. |
+| 0 | Operation succeeded. For send this is acceptance. A turn wait means `done`. Command and event waits return a snapshot or page. Verify the actual work. |
 | 1 | Runtime, adapter, capability or IPC error. Inspect state if delivery is ambiguous. |
 | 2 | Invalid invocation or conflicting retry key. |
 | 3 | Unknown or inapplicable target in this workspace. |
@@ -284,6 +396,15 @@ longer contains the command fails that turn and lets the next one run.
 
 ### Permissions and recovery
 
+`operator_once` routes supported ACP approvals, individual Codex command and
+file-change requests, and individual Claude tool requests to a human. The
+operator sees the native details under `.request.native` for direct drivers.
+Pai refuses persistent grants, plan mode transitions and unsupported dialogs.
+This controls requests the harness sends. It cannot intercept tools that the
+harness already permits. Pi RPC reports `native_policy`. Pi can run tools without
+a Pai ticket and extension dialogs are cancelled. Only use it in an environment
+with appropriate native permissions.
+
 On exit 6 inspect `.permission.title`, `.permission.choices`, `.ticket` and `.ref`.
 The request can belong to an earlier turn blocking your queue. The operator's
 wait also includes the raw live `.request` for inspecting scope. Agent callers
@@ -291,8 +412,7 @@ with `PAI_SESSION` get the bounded choices. A withdrawn ticket becomes invalid.
 An operator can use `pai send ID --select TICKET OPTION_ID` with an offered
 `allow_once` or `reject_once` ID. Wait again. Pai rejects persistent grants and
 calls carrying a Pai sender. Use `pai stop REF` to cancel the blocking turn when
-there is no acceptable option. Cancellation answers outstanding requests with
-`cancelled`. An unconfirmed cancellation after five seconds becomes uncertain.
+there is no acceptable option. Cancellation declines outstanding requests. An unconfirmed cancellation after five seconds becomes uncertain.
 
 `pai stop ID --close` releases an idle adapter. The history remains. After a daemon
 restart or release, inspect `pai ls` and `pai read ID --events`. Use
@@ -313,6 +433,16 @@ For retryable submissions, give each intended turn a stable key of 1–128 bytes
 Retry with the same session, sender, key and message to recover the original
 reference, even offline. This deduplicates submissions. It cannot guarantee
 exactly-once behavior inside an external tool.
+
+### Branch a Codex thread
+
+`pai new codex --fork ID` asks native Codex to copy the **whole thread** into an
+independent session in the same workspace. It submits no prompt. Use only for
+an intentional full-history branch. The original must use the same Codex
+executable, support persistence, have no active work and have completed its
+latest turn successfully. Pai checks the returned origin and new thread ID.
+`fork_id` records the source Pai session. Its Pai mailbox history stays separate.
+Use `--from` for a bounded handoff across harnesses.
 
 ### Hand off a selected result
 
@@ -349,7 +479,7 @@ a reviewed summary to `pai send ID -`. No hidden reasoning or provider state is 
 - Pai advertises no client filesystem or terminal capabilities. Unsupported client RPCs
   get method-not-found. Native tools remain subject to the harness's own policies.
   Configure authentication through the harness. Pai does not drive interactive login.
-- Text only. Prompts are limited to 64 KiB of UTF-8, ACP lines to 4 MiB and the
+- Text only. Prompts are limited to 64 KiB of UTF-8, harness frames to 4 MiB and the
   accumulated assistant text to 1 MiB. A v2 turn accepts up to 256 assistant
   message IDs. Setup buffers at most 64 metadata updates totaling 256 KiB.
   A session read clips each prompt to 12 KiB
@@ -360,6 +490,14 @@ a reviewed summary to `pai send ID -`. No hidden reasoning or provider state is 
   The next CLI call starts the new binary.
 
 ## Runtime invariants
+
+The [driver dispatcher](src/native.odin) shares one durable mailbox and turn
+state machine across protocols. [Codex](src/codex.odin) correlates native thread
+and turn IDs and completes on `turn/completed`. [Claude](src/claude.odin) checks
+the result session ID, subtype, error flag and stop reason. [Pi](src/pi.odin)
+waits for both acceptance and `agent_settled`, since retries can follow
+`agent_end`. A prompt consumed by a Pi extension is marked incomplete. No driver
+records hidden reasoning, tool inputs or raw configuration in event history.
 
 The [ACP setup path](src/opening.odin) offers protocol 2 and accepts 1 or 2.
 Pai implements a text-session subset. V1 uses the prompt reply's stop reason.
@@ -380,7 +518,7 @@ No requests run before recovery commits.
 
 | State machine | Legal transitions and ownership |
 | --- | --- |
-| CLI connection | Reading → writing → closed, optionally waiting for startup, release, command discovery or a turn. A timeout ends the wait only. A disconnected caller cannot withdraw accepted work. |
+| CLI connection | Reading → writing → closed, optionally waiting for startup, release, command discovery, events or a turn. A timeout ends the wait only. A disconnected caller cannot withdraw accepted work. |
 | ACP connection | Initializing → opening (new or resume) → idle → running → idle. Running may pass through cancelling. Setup includes model negotiation. Reload can pause at a queued command until discovery. A lost connection retires the adapter. Setup has 60 s in total. V2 allows 60 s after activity ends to reconcile insertion. Cancellation has 5 s. Only running and cancelling carry a turn and its answer. |
 | Session | Starting → ready or failed. A ready session can go offline. Only an explicit resume of a loadable native ID can move it back to starting. Failed reloads leave the original ID offline. Active status comes from the turn and outstanding tickets. |
 | Submission | A prompt, a ticket choice or a resume. Only a prompt can carry a retry key. A matching receipt returns the original turn ID, even after a crash. |
@@ -436,6 +574,17 @@ for all four systems. Native Linux ARM64 execution remains unverified.
 
 ### Live checks on macOS
 
+**Direct drivers in 0.3.0** were checked on Apple Silicon. Codex CLI 0.180.0
+completed a real prompt, a same-ID resume and a recall test. A separate
+native fork recalled its parent’s marker and resumed as the child. Claude
+Code 2.1.337 and Pi 1.12.0 opened, advertised commands and resumed. Claude
+required login and Pi failed to refresh its configured provider session.
+Both real executables also discovered the installed skill and passed prompt,
+usage, resume and history checks against a temporary loopback test endpoint
+with deterministic responses. These were separate from live provider checks.
+
+The following results cover earlier ACP checks.
+
 | Harness | Observed |
 | --- | --- |
 | Antigravity 1.6.4, Vercel FX 0.0.21, GitHub Copilot CLI 1.0.118 (v1), codex-acp 2.9.0 (v2) | Prompt, same-ID reload and marker recall passed. Of these four only Antigravity reloaded a fresh empty session. |
@@ -466,6 +615,7 @@ send up to two potentially billable prompts per harness and verify the answer.
 
 ```sh
 python3 tests/live.py --installed result/bin/pai
+python3 tests/live.py --driver native --prompt result/bin/pai codex claude pi
 python3 tests/live.py result/bin/pai claude agy fx pi
 python3 tests/live.py --prompt result/bin/pai claude agy fx pi
 python3 tests/live.py --prompt --model gemini-4-neon --effort high result/bin/pai agy
@@ -478,6 +628,14 @@ release and reload, and the second turn recalled the random marker. The full
 repository review took 8 min 56 s. A five-minute wait expired while the turn
 continued. Tool events resumed after a long quiet interval. Wait on the original
 turn until it completes or reports a blocker, then inspect its result.
+
+### Pai 0.3 measurements
+
+One Apple M4 Max run of `python3 tests/bench.py result/bin/pai --shell` measured
+a 649,792-byte executable, 3,648 KiB idle daemon RSS and 45 µs median empty
+socket list. A fresh `pai ls` took 1.874 ms median from Zsh versus 113 µs
+through the loaded function. These measurements exclude native workers and
+model time.
 
 ### Pai 0.2 measurements
 
@@ -571,9 +729,9 @@ the file size savings include code supplied by the system.
   show how the same client operation can have different effects during a turn.
   Pai always queues a follow-up and exposes cancellation separately.
 - [T3 Code's provider boundary](https://github.com/pingdotgg/t3code/blob/643eb761b203fac931d0b580e3d66419881c0ec7/docs/internals/03_providers.md)
-  separates generic ACP from dedicated drivers. Pai keeps ACP as the only
-  agent protocol. A native SDK or proprietary RPC can sit behind an external
-  ACP adapter. The daemon dispatches on negotiated features.
+  separates generic ACP from dedicated drivers. Pai keeps native protocol
+  details inside its built-in drivers and accepts third-party ACP commands
+  without adding harness-specific logic to scheduling or IPC.
 - [Meh's ACP bridge](https://github.com/dcramer/meh/blob/00169fa9ff0546dfceb1c65cc1ec677e3c1d04cc/crates/meh-acp/src/bridge.rs)
   separates load and live-turn state. Pai keeps a single active prompt per connection
   and tests that replay cannot appear in a new answer.

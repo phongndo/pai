@@ -69,7 +69,7 @@ def invalid_delivery(sid):
             sock.connect("pai.sock")
         finally:
             os.chdir(here)
-        data = dict(cmd="2/send", id=sid, mode="--resume", message="never enqueue",
+        data = dict(cmd="3/send", id=sid, mode="--resume", message="never enqueue",
                     cwd=str(project.resolve()), limit=1)
         sock.sendall(json.dumps(data).encode() + b"\n")
         assert sock.makefile("rb").readline().startswith(b"2")
@@ -108,6 +108,9 @@ def skills():
         files = {r["target"]: Path(r["path"]) for r in rows}
         assert all(f.read_text().startswith("---\nname: pai") for f in files.values())
         assert not (home / ".agents").exists()
+        for op in ("install", "uninstall"):
+            targets = call(op, "skill", "fx", "grok", "opencode")["targets"]
+            assert len(targets) == 3 and all(not t["shared"] for t in targets)
         other = files["claude"].with_name("notes")
         other.write_text("keep")
         call("install", "skill", "claude")
@@ -427,8 +430,106 @@ def contracts():
     print("v2 insertion, foreground ordering, cancellation, message replacement and resume passed")
 
 
+def drivers():
+    path = root / "native"
+    path.mkdir()
+    original = env["PATH"]
+    env["PATH"] = str(path)
+    fixture = Path(__file__).with_name("native.py").read_text()
+    names = ["codex", "claude", "pi"]
+    for name in names:
+        wrapper = path / name
+        wrapper.write_text(f"#!{sys.executable}\n" + fixture)
+        wrapper.chmod(0o700)
+    assert call("--help")["exit_codes"]["6"] == "permission"
+    rows = call("ls", "--harnesses", "--installed")["harnesses"]
+    assert {h["driver"] for h in rows} == set(names)
+    assert all(h["native_installed"] and not h["acp_installed"] for h in rows)
+    assert call("new", "agy", "--driver", "native", code=2)["error"]["code"] == "driver_unsupported"
+    call("new", "codex", "--driver", "acp", code=2)
+    call("new", "codex-acp", code=2)
+    call("new", "codex", "--", "--sandbox", "bypass", code=2)
+    call("new", "codex", "--model", "other-cwd", code=1)
+    call("new", "codex", "--model", "unknown", code=1)
+    call("new", "pi", "--effort", "unconfirmed", code=1)
+    with ThreadPoolExecutor(3) as pool:
+        opened = list(pool.map(lambda name: call("new", name, "--driver", "native", "--effort", "high"), names))
+    for name, session in zip(names, opened):
+        sid = session["id"]
+        assert session["driver"] == name and session["native"]
+        caps = call("read", sid, "--capabilities")
+        assert caps["driver"] == name and caps["protocol"] is None and caps["usage_events"] == "supported"
+        assert caps["permissions"] == ("native_policy" if name == "pi" else "operator_once")
+        assert "PRIVATE" not in json.dumps(call("read", sid, "--config"))
+        cmds = call("read", sid, "--commands")
+        assert "PRIVATE" not in json.dumps(cmds)
+        if name == "codex":
+            call("send", sid, "/audit", code=1)
+            assert wait(send(sid, "quota"), 5)["error"]["code"] == "quota_exceeded"
+        else:
+            assert wait(send(sid, "/audit"))["status"] == "done"
+        if name == "claude":
+            assert wait(send(sid, "login"), 5)["error"]["code"] == "auth_required"
+        if name == "pi":
+            assert call("wait", send(sid, "early"), "--result")["result"] == "echo early"
+        else:
+            ref = send(sid, "approve")
+            ticket = wait(ref, 6)
+            assert "PRIVATE" in json.dumps(ticket["request"])
+            assert "request" not in call("wait", ref, code=6, sender=sid)
+            call("send", sid, "--select", ticket["ticket"], "allow", code=1, sender=sid)
+            call("send", sid, "--select", ticket["ticket"], "allow")
+            wait(ref)
+        if name == "codex":
+            assert caps["fork"] == "supported"
+            child = call("new", "codex", "--fork", sid)
+            assert child["fork_id"] == sid and child["native"] != session["native"]
+            assert not call("read", child["id"])["turns"]
+            call("stop", child["id"], "--close")
+            call("new", "codex", "--fork", sid, cwd=root, code=3)
+            call("new", "pi", "--fork", sid, code=2)
+            call("new", "codex", "--fork", sid, "--from", ref, code=2)
+        else:
+            call("new", "codex", "--fork", sid, code=1)
+        blocked = send(sid, "hold")
+        if name == "codex":
+            call("new", "codex", "--fork", sid, code=1)
+        second = call("send", sid, "--key", "receipt", "follow")["ref"]
+        assert read(second)["status"] == "queued"
+        call("stop", blocked)
+        assert wait(blocked, 5)["status"] == "cancelled"
+        assert call("wait", second, "--result", "--timeout", "5")["result"] == "echo follow"
+        events = call("read", second, "--events")["events"]
+        assert any(e["type"] == "usage" and e["data"]["output_tokens"] == 9 for e in events)
+        assert "PRIVATE" not in json.dumps(call("read", sid, "--events"))
+        assert "PRIVATE" not in json.dumps(call("read", sid, "--limit", "20"))
+        cursor = events[0]["seq"]
+        call("wait", sid, "--after", "0", code=3, cwd=root)
+        call("wait", sid, "--after", "-1", code=2)
+        with ThreadPoolExecutor(1) as pool:
+            watcher = pool.submit(call, "wait", sid, "--after", cursor, "--timeout", "3")
+            ref = send(sid, "progress")
+            page = watcher.result()
+            assert page["events"][0]["kind"] == "queued"
+            assert int(page["cursor"]) > int(cursor)
+            wait(ref)
+        call("stop", sid, "--close")
+        assert call("send", sid, "--resume")["native"] == session["native"]
+        assert wait(send(sid, "follow again"))["status"] == "done"
+        assert wait(send(sid, "mismatch" if name == "codex" else "crash"), 5)["status"] == "uncertain"
+    kill()
+    env["PATH"] = original
+    for session in opened:
+        sid = session["id"]
+        assert call("send", sid, "--resume")["native"] == session["native"]
+        receipt = call("send", sid, "--key", "receipt", "follow")
+        assert call("wait", receipt["ref"], "--result")["result"] == "echo follow"
+        call("stop", sid, "--close")
+    print("native drivers, consent, cancellation, event cursors, error and restart checks passed")
+
+
 def run():
-    assert call("--version")["version"] == "0.2.1"
+    assert call("--version")["version"] == "0.3.0"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
         assert all(r == {"sessions": []} for r in pool.map(lambda _: call("ls"), range(12)))
@@ -591,7 +692,7 @@ def run():
     assert call("read", stubborn)["status"] == "cancelling"
     call("stop", abandoned, code=3)
     assert call("wait", abandoned, "--timeout", "9", code=5)["status"] == "uncertain"
-    assert read(abandoned)["reason"] == "ACP deadline expired"
+    assert read(abandoned)["reason"] == "harness deadline expired"
     new("wrong", code=1)
     fresh = new("fresh")
     call("stop", fresh, "--close")
@@ -612,7 +713,7 @@ def run():
         if read(duplicate)["status"] == "uncertain":
             break
         time.sleep(0.01)
-    assert wait(duplicate, 5)["reason"] == "duplicate ACP permission id"
+    assert wait(duplicate, 5)["reason"] == "duplicate permission id"
     call("send", b, "--resume")
     before = call("read", a)["native"]
     old = call("send", a, "--key", "pending", "hold")["ref"]
@@ -656,6 +757,15 @@ def run():
     burst = send(new(), "burst")
     wait(burst)
     assert read(burst)["result"] == "burst done"
+    mailbox = burst.split(":")[0]
+    first = call("wait", mailbox, "--after", "0", "--timeout", "1")
+    second = call("wait", mailbox, "--after", first["cursor"], "--timeout", "1")
+    assert len(first["events"]) == len(second["events"]) == 50
+    assert first["cursor"] == first["events"][-1]["seq"]
+    seqs = [int(e["seq"]) for e in first["events"] + second["events"]]
+    assert seqs == sorted(set(seqs))
+    latest = call("read", mailbox, "--events")["events"][0]["seq"]
+    call("wait", mailbox, "--after", latest, "--timeout", "1", code=4)
     with sqlite3.connect(state / "pai.db") as db:
         events = db.execute("select kind,data from events where turn=? order by seq",
                             (burst.split(":")[1],)).fetchall()
@@ -730,5 +840,9 @@ with tempfile.TemporaryDirectory() as tmp:
         state = root / "catalog"
         env["PAI_HOME"] = str(state)
         harnesses()
+        kill()
+        state = root / "drivers"
+        env["PAI_HOME"] = str(state)
+        drivers()
     finally:
         kill()

@@ -1,6 +1,6 @@
 ---
 name: pai
-description: Use Pai to delegate coding tasks through ACP, coordinate parallel workers, exchange messages, wait for results, or hand off selected context across coding harnesses.
+description: Use Pai to delegate coding tasks through native drivers or ACP, coordinate parallel workers, exchange messages, wait for results, or hand off selected context across coding harnesses.
 ---
 
 # Pai
@@ -8,7 +8,11 @@ description: Use Pai to delegate coding tasks through ACP, coordinate parallel w
 Run in the same working directory as the intended session. Start with `pai --json ls`.
 Reuse a suitable session for follow-ups. For new context, discover names with
 `pai --json ls --harnesses --installed`. This checks executables only. Login and
-ACP capabilities depend on the native harness. Use `pai new NAME` with an installed
+session capabilities depend on the harness. `driver` names the selected protocol.
+For Codex, Claude Code or Pi, use `--driver native` to select the direct interface or
+`--driver acp` to require an adapter. Preserve the user's selection. Pi RPC runs
+under Pi's own tool policy and does not provide Pai approval tickets.
+Use `pai new NAME` with an installed
 command such as `claude`, `codex`, `agy`, `pi`, `grok`, `fx`, `opencode`, `copilot`,
 `kiro` or `muse`. A nonempty `successor` marks a legacy command. For new work use
 `agy` for Antigravity and `grok` for Grok Build. Honor explicit harness choices
@@ -19,17 +23,16 @@ an adapter, change permissions or switch accounts based on a discovery result.
 ```sh
 worker=$(pai new codex)
 turn=$(pai send "$worker" 'Review src/store.odin for restart races. No edits. Return file and line evidence.')
-pai wait "$turn" --timeout 120
-pai --json read "$turn"
+pai --json wait "$turn" --result --timeout 120
 ```
 
 - For many calls in one existing Zsh, load `eval "$(pai --shell zsh)"` once.
   It reuses the daemon with the same CLI. Skip setup for one-off commands.
 - Use `pai --json read "$worker" --capabilities` when a task needs a specific feature.
-  Check `live`, `resume`, `model_selection`, `effort_selection` and `commands`.
+  Check `driver`, `live`, `resume`, `model_selection`, `effort_selection` and `commands`.
   A supported resume method cannot guarantee the harness stored this session.
   Keep a fresh session live through its first real turn.
-- For explicit model or effort requests use native ACP values, e.g.
+- For explicit model or effort requests use advertised values, e.g.
   `pai new agy --model gemini-4-neon --effort high`. Inspect
   `pai --json read ID --config` for selectors and confirmed session settings.
   Check the response to `new` or `--resume`. Missing values mean unknown.
@@ -41,7 +44,12 @@ pai --json read "$turn"
 - `pai wait "$a" "$b"` returns the first ready turn or blocker. Handle it, remove finished
   references and wait on the remainder. A timeout (4) leaves work running. Avoid polling.
   Wait on the original reference again. Only `done` means a completed turn.
-  Inspect the actual answer and verify the task, even after a clean stop.
+  With `--result`, inspect `.result` and verify the actual work. Omit it for a small receipt.
+  In a program, call `pai` with an argument array and `--json` first. Read one JSON
+  object from stdout even on errors. Pipe prompt text to `pai --json send ID -`.
+  To observe progress, `pai --json wait ID --after 0 --timeout 60` returns up to 50
+  events. Use the returned `.cursor` as the next `--after`. Check completion with
+  the original turn reference. Prefer one blocking turn wait for ordinary work.
 - `pai read "$worker" --limit 2` shows recent results. Use `--events` for progress and
   `--commands` for advertised native commands. If discovery is `pending`, run
   `pai --json wait "$worker" --commands --timeout 5`. Forward a listed slash command
@@ -72,6 +80,9 @@ pai --json read "$turn"
 ## Transfer only what is needed
 
 Prefer another turn on the original session when you need the same native context.
+Only when explicitly asked to branch the entire native Codex conversation, check
+`.fork` then use `pai new codex --fork ID` on a settled thread in this workspace.
+This creates an independent thread with full native history and no new prompt.
 For a fresh harness, inspect the packet before sending it.
 
 ```sh
