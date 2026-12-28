@@ -18,35 +18,133 @@ foreign sys {
 	flock :: proc(fd: p.FD, operation: c.int) -> c.int ---
 }
 
-Phase :: enum {
-	Client,
-	Waiting,
-	Reply,
-	Initialize,
-	Setup,
-	Idle,
-	Running,
-	Cancelling,
-	Dead,
+// Peers share transport, never protocol state. A nil state retires the
+// endpoint after the current poll batch, keeping all poll indices stable.
+Stream :: struct {
+	fd:            p.FD,
+	input, output: [dynamic]byte,
+	sent:          int,
 }
-Peer :: struct {
-	fd:                    p.FD,
-	pid:                   p.pid_t,
-	phase:                 Phase,
-	deadline:              int,
-	input, output, answer: [dynamic]byte,
-	sid, native:           string,
-	turn, rpc:             int,
-	refs:                  [dynamic]string,
+Reading :: struct {
+	deadline: int,
+}
+Starting :: struct {
+	sid: string,
+}
+Waiting :: struct {
+	refs:     [dynamic]string,
+	deadline: int,
+}
+Writing :: struct {
+	deadline: int,
+}
+Client :: struct {
+	using io: Stream,
+	state:    union {
+		Reading,
+		Starting,
+		Waiting,
+		Writing,
+	},
 }
 
-peers: [dynamic]^Peer
+Initializing :: struct {
+	deadline: int,
+}
+Opening :: struct {
+	deadline: int,
+	can_load: bool,
+}
+Idle :: struct {}
+Running :: struct {
+	turn:   int,
+	answer: [dynamic]byte,
+}
+Cancelling :: struct {
+	work:     Running,
+	deadline: int,
+}
+Agent :: struct {
+	using io:    Stream,
+	pid:         p.pid_t,
+	sid, native: string,
+	rpc:         int,
+	state:       union {
+		Initializing,
+		Opening,
+		Idle,
+		Running,
+		Cancelling,
+	},
+}
+
+Peer :: union #no_nil {
+	^Client,
+	^Agent,
+}
+peers: [dynamic]Peer
 heap: runtime.Allocator
 start_tick: time.Tick
-changed: bool
+// Keys borrow strings until the end of one poll batch.
+dirty: map[string]bool
 
 ms :: proc() -> int {return int(time.tick_since(start_tick) / time.Millisecond)}
 keep :: proc(s: string) -> string {return strings.clone(s, heap)}
+
+active :: proc(x: ^Agent) -> ^Running {
+	switch &s in x.state {
+	case Running:
+		return &s
+	case Cancelling:
+		return &s.work
+	case Initializing, Opening, Idle, nil:
+		return nil
+	}
+	unreachable()
+}
+
+stream :: proc(peer: Peer) -> ^Stream {
+	switch x in peer {
+	case ^Client:
+		return &x.io
+	case ^Agent:
+		return &x.io
+	}
+	unreachable()
+}
+
+// Zero means no timeout, -1 means retired.
+deadline :: proc(peer: Peer) -> int {
+	switch x in peer {
+	case ^Client:
+		switch s in x.state {
+		case Reading:
+			return s.deadline
+		case Starting:
+			return 0 // The adapter owns the setup deadline.
+		case Waiting:
+			return s.deadline
+		case Writing:
+			return s.deadline
+		case nil:
+			return -1
+		}
+	case ^Agent:
+		switch s in x.state {
+		case Initializing:
+			return s.deadline
+		case Opening:
+			return s.deadline
+		case Cancelling:
+			return s.deadline
+		case Idle, Running:
+			return 0
+		case nil:
+			return -1
+		}
+	}
+	unreachable()
+}
 
 configure :: proc(fd: p.FD) {
 	if p.fcntl(fd, .SETFD, c.int(p.FD_CLOEXEC)) != 0 ||
@@ -55,64 +153,84 @@ configure :: proc(fd: p.FD) {
 	}
 }
 
-attach :: proc(fd: p.FD) -> ^Peer {
+attach :: proc(io: ^Stream, fd: p.FD) {
 	configure(fd)
-	x := new(Peer, heap)
-	x.fd = fd
-	x.input = make([dynamic]byte, 0, 1024, heap)
-	x.output = make([dynamic]byte, 0, 1024, heap)
-	x.deadline = ms() + 10000
-	append(&peers, x)
-	return x
+	io.fd = fd
+	io.input.allocator = heap
+	io.output.allocator = heap
 }
 
-agent :: proc(sid: string) -> ^Peer {
-	for x in peers {
-		if x.pid != 0 && x.phase != .Dead && x.sid == sid {return x}
+agent :: proc(sid: string) -> ^Agent {
+	for peer in peers {
+		if x, ok := peer.(^Agent); ok && x.state != nil && x.sid == sid {return x}
 	}
 	return nil
 }
 
-drop :: proc(x: ^Peer) {
-	p.close(x.fd)
-	if x.pid != 0 {
-		// The child leads its own process group. Don't leave a blocked adapter alive.
+release_wait :: proc(c: ^Client) {
+	switch s in c.state {
+	case Starting:
+		delete(s.sid, heap)
+	case Waiting:
+		for ref in s.refs {delete(ref, heap)}
+		delete(s.refs)
+	case Reading, Writing, nil:
+	}
+}
+
+drop :: proc(peer: Peer) {
+	io := stream(peer)
+	p.close(io.fd)
+	delete(io.input)
+	delete(io.output)
+	switch x in peer {
+	case ^Agent:
+		// Each adapter leads its own process group.
 		p.kill(-x.pid, .SIGKILL)
 		p.kill(x.pid, .SIGKILL)
-		p.waitpid(x.pid, nil, {})
+		for p.waitpid(x.pid, nil, {}) < 0 && p.errno() == .EINTR {}
+		delete(x.sid, heap)
+		delete(x.native, heap)
+		free(x, heap)
+	case ^Client:
+		free(x, heap)
 	}
-	for ref in x.refs {delete(ref, heap)}
-	delete(x.refs)
-	delete(x.input)
-	delete(x.output)
-	delete(x.answer)
-	delete(x.sid, heap)
-	delete(x.native, heap)
-	free(x, heap)
 }
 
-write_line :: proc(x: ^Peer, msg: string) {
-	append(&x.output, ..transmute([]byte)msg)
-	append(&x.output, '\n')
+write_line :: proc(io: ^Stream, msg: string) {
+	if io.sent > 0 {
+		copy(io.output[:], io.output[io.sent:])
+		resize(&io.output, len(io.output) - io.sent)
+		io.sent = 0
+	}
+	append(&io.output, ..transmute([]byte)msg)
+	append(&io.output, '\n')
 }
 
-reply :: proc(x: ^Peer, data: any, code := 0) {
-	x.phase = .Reply
-	x.deadline = ms() + 10000
-	append(&x.output, byte('0' + code))
-	write_line(x, encode(data))
+reply :: proc(c: ^Client, data: any, code := 0) {
+	// A reply can borrow the waiter's exact reference until serialization.
+	append(&c.output, byte('0' + code))
+	write_line(&c.io, encode(data))
+	release_wait(c)
+	c.state = Writing{ms() + 10000}
 }
 
-fail :: proc(x: ^Peer, msg: string, code := 1) {
-	reply(x, Row{"error" = msg}, code)
+fail :: proc(c: ^Client, msg: string, code := 1) {
+	reply(c, Row{"error" = msg}, code)
 }
 
-disconnect :: proc(x: ^Peer, why: string) {
-	if x.pid != 0 {offline(x, why)}
-	x.phase = .Dead
+disconnect :: proc(peer: Peer, why: string) {
+	switch x in peer {
+	case ^Agent:
+		offline(x, why)
+		x.state = nil
+	case ^Client:
+		release_wait(x)
+		x.state = nil
+	}
 }
 
-launch :: proc(s: Row, environment: []string) -> ^Peer {
+launch :: proc(s: Row, environment: []string) -> ^Agent {
 	argv, envp: [dynamic]cstring
 	for a in arr(decode(s["argv"])) {append(&argv, cs(str(a)))}
 	if len(argv) == 0 {return nil}
@@ -142,13 +260,13 @@ launch :: proc(s: Row, environment: []string) -> ^Peer {
 		return nil
 	}
 	p.setpgid(pid, pid)
-	x := attach(fds[0])
+	x := new(Agent, heap)
+	attach(&x.io, fds[0])
+	append(&peers, x)
 	x.pid = pid
 	x.sid = keep(s["id"])
 	x.native = keep(s["native"])
-	x.phase = .Initialize
-	x.deadline = ms() + 60000
-	x.answer = make([dynamic]byte, 0, 1024, heap)
+	x.state = Initializing{ms() + 60000}
 	request(
 		x,
 		"initialize",
@@ -166,66 +284,85 @@ transient :: proc() -> bool {
 	return err == .EINTR || err == .EAGAIN
 }
 
-io_ready :: proc(x: ^Peer, events: p.Poll_Event) {
-	if .OUT in events && len(x.output) > 0 {
-		n := p.write(x.fd, raw_data(x.output[:]), c.size_t(len(x.output)))
-		if n < 0 && !transient() {
-			disconnect(x, "write failed")
-			return
-		}
-		if n > 0 {
-			copy(x.output[:], x.output[n:])
-			resize(&x.output, len(x.output) - int(n))
-			if len(x.output) == 0 && x.phase == .Reply {
-				x.phase = .Dead
-				return
-			}
-		}
+// Partial writes advance a cursor. Compact only on a new append and never
+// retain a large message in an idle connection.
+flush :: proc(peer: Peer, io: ^Stream) {
+	bytes := io.output[io.sent:]
+	n := p.write(io.fd, raw_data(bytes), c.size_t(len(bytes)))
+	if n < 0 {
+		if !transient() {disconnect(peer, "write failed")}
+		return
 	}
-	if events & {.IN, .HUP, .ERR, .NVAL} == {} {return}
+	io.sent += int(n)
+	if io.sent == len(io.output) {
+		io.sent = 0
+		clear(&io.output)
+		if cap(io.output) > 16384 {delete(io.output); io.output = make([dynamic]byte, 0, 0, heap)}
+		if c, ok := peer.(^Client); ok {c.state = nil}
+	}
+}
+
+read_frames :: proc(peer: Peer, io: ^Stream) {
 	buf: [16384]byte
-	n := p.read(x.fd, &buf[0], len(buf))
+	n := p.read(io.fd, &buf[0], len(buf))
 	if n < 0 && transient() {return}
 	if n <= 0 {
-		disconnect(x, "ACP subprocess disconnected")
+		disconnect(peer, "ACP subprocess disconnected")
 		return
 	}
-	if x.phase == .Waiting || x.phase == .Reply {
-		x.phase = .Dead
-		return
-	}
-	start := len(x.input)
-	append(&x.input, ..buf[:n])
-	if len(x.input) > 4 * 1024 * 1024 {
-		disconnect(x, "oversized frame")
-		return
-	}
+	start := len(io.input)
+	append(&io.input, ..buf[:n])
 	consumed := 0
-	for b, i in x.input[start:] {
+	for b, i in io.input[start:] {
 		if b != '\n' {continue}
 		end := start + i
-		line := string(x.input[consumed:end])
+		line := string(io.input[consumed:end])
 		consumed = end + 1
-		if x.phase == .Client {
+		if len(line) > MAX_FRAME {disconnect(peer, "oversized frame"); return}
+		switch x in peer {
+		case ^Client:
 			r: Request
 			if json.unmarshal_string(line, &r, .JSON) != nil {
 				fail(x, "invalid request", 2)
 			} else {
 				handle(x, r)
 			}
-			delete(x.input)
-			x.input = nil
+			delete(io.input)
+			io.input = nil
 			return
+		case ^Agent:
+			if len(line) > 0 {receive(x, obj(decode(line)))}
+			if x.state == nil {return}
+			if len(io.output) - io.sent >
+			   MAX_FRAME {disconnect(x, "ACP write backlog exceeded"); return}
 		}
-		if len(line) > 0 {receive(x, obj(decode(line)))}
-		if len(x.output) > 4 * 1024 * 1024 &&
-		   x.phase != .Dead {disconnect(x, "ACP write backlog exceeded")}
-		if x.phase == .Dead {return}
 	}
 	if consumed > 0 {
-		copy(x.input[:], x.input[consumed:])
-		resize(&x.input, len(x.input) - consumed)
+		copy(io.input[:], io.input[consumed:])
+		resize(&io.input, len(io.input) - consumed)
 	}
+	if len(io.input) > MAX_FRAME {disconnect(peer, "oversized frame")}
+	if len(io.input) == 0 && cap(io.input) > 16384 {
+		delete(io.input)
+		io.input = make([dynamic]byte, 0, 0, heap)
+	}
+}
+
+MAX_FRAME :: 4 * 1024 * 1024
+
+io_ready :: proc(peer: Peer, events: p.Poll_Event) {
+	io := stream(peer)
+	if events & {.IN, .HUP, .ERR, .NVAL} != {} {
+		if c, ok := peer.(^Client); ok {
+			if _, reading := c.state.(Reading); !reading {
+				disconnect(peer, "client disconnected")
+				return
+			}
+		}
+		read_frames(peer, io)
+		if deadline(peer) < 0 {return}
+	}
+	if len(io.output) > 0 {flush(peer, io)}
 }
 
 serve :: proc() {
@@ -242,7 +379,6 @@ serve :: proc() {
 	p.ftruncate(lock, 0)
 	id := dec(int(p.getpid()))
 	p.write(lock, raw_data(id), c.size_t(len(id)))
-	open_store()
 	p.unlink("pai.sock")
 	listener := p.socket(.UNIX, .STREAM)
 	if listener < 0 {return}
@@ -250,57 +386,73 @@ serve :: proc() {
 	addr := address()
 	if p.bind(listener, auto_cast &addr, size_of(addr)) != .OK ||
 	   p.listen(listener, 128) != .OK {return}
+	// Queue concurrent connects during recovery. Never accept a request
+	// until storage is ready and crash recovery is committed.
+	open_store()
 	start_tick = time.tick_now()
-	peers = make([dynamic]^Peer, 0, 16, heap)
+	peers = make([dynamic]Peer, 0, 16, heap)
+	fds := make([dynamic]p.pollfd, 0, 17, heap)
 	for {
-		// Only peers and their buffers outlive one pass through the event loop.
-		free_all(context.temp_allocator)
-		if changed {
-			changed = false
-			for x in peers {if x.phase == .Waiting {wake(x)}}
+		// Process the complete batch before a wake. In particular an ACP
+		// disconnect must settle the active turn before its waiter replies.
+		if len(dirty) != 0 {
+			for peer in peers {
+				if c, ok := peer.(^Client); ok {wake(c)}
+			}
+			dirty = nil
 		}
 		for i := len(peers) - 1; i >= 0; i -= 1 {
-			if peers[i].phase == .Dead {
+			if deadline(peers[i]) < 0 {
 				drop(peers[i])
 				unordered_remove(&peers, i)
 			}
 		}
-		fds := make([]p.pollfd, len(peers) + 1)
+		free_all(context.temp_allocator)
+		resize(&fds, len(peers) + 1)
 		fds[0] = {
 			fd     = listener,
 			events = {.IN},
 		}
 		delay := -1
 		now := ms()
-		for x, i in peers {
+		for peer, i in peers {
+			io := stream(peer)
 			fds[i + 1] = {
-				fd     = x.fd,
+				fd     = io.fd,
 				events = {.IN},
 			}
-			if len(x.output) > 0 {fds[i + 1].events += {.OUT}}
-			if x.deadline != 0 {
-				left := max(0, x.deadline - now)
+			if len(io.output) > 0 {fds[i + 1].events += {.OUT}}
+			if at := deadline(peer); at > 0 {
+				left := max(0, at - now)
 				if delay < 0 || left < delay {delay = left}
 			}
 		}
-		if p.poll(raw_data(fds), p.nfds_t(len(fds)), c.int(delay)) < 0 {
+		if p.poll(raw_data(fds[:]), p.nfds_t(len(fds)), c.int(delay)) < 0 {
 			if transient() {continue}
 			return
 		}
+		now = ms()
 		for f, i in fds[1:] {
-			x := peers[i]
-			if x.phase == .Dead {continue}
-			if f.revents != {} {io_ready(x, f.revents)}
-			if x.phase != .Dead && x.deadline != 0 && ms() >= x.deadline {
-				if x.phase == .Waiting {
-					fail(x, "wait timed out", 4)
-				} else {
-					disconnect(x, "ACP deadline expired")
+			peer := peers[i]
+			if deadline(peer) < 0 {continue}
+			if f.revents != {} {io_ready(peer, f.revents)}
+			if at := deadline(peer); at > 0 && now >= at {
+				if c, ok := peer.(^Client); ok {
+					if _, waiting := c.state.(Waiting); waiting {
+						fail(c, "wait timed out", 4)
+						continue
+					}
 				}
+				disconnect(peer, "ACP deadline expired")
 			}
 		}
 		if .IN in fds[0].revents {
-			if fd := p.accept(listener, nil, nil); fd >= 0 {attach(fd)}
+			if fd := p.accept(listener, nil, nil); fd >= 0 {
+				c := new(Client, heap)
+				attach(&c.io, fd)
+				c.state = Reading{ms() + 10000}
+				append(&peers, c)
+			}
 		}
 	}
 }

@@ -163,6 +163,13 @@ catalog :: proc() -> (entries: [dynamic]Harness) {
 	return
 }
 
+resolve :: proc(name, cwd: string) -> string {
+	path := executable(name, strings.split(env("PATH"), ":"))
+	if path == "" {die(cat("ACP executable not found or not executable: ", name))}
+	if strings.has_prefix(path, "/") {return path}
+	return cat(cwd, "/", path)
+}
+
 launch_args :: proc(name: string, extra: []string) -> []string {
 	for h in catalog() {
 		if matches(h, name) {

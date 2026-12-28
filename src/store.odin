@@ -1,18 +1,13 @@
 package pai
 
 import "core:c"
-import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 
-// The package links the archive directly. A plain Odin build uses system SQLite.
+// Linux packages embed SQLite. macOS uses the OS library.
 when #config(STATIC_SQLITE, false) {
-	when ODIN_OS == .Darwin {
-		foreign import sqlite "system:System"
-	} else {
-		foreign import sqlite "system:c"
-	}
+	foreign import sqlite "system:c"
 } else {
 	foreign import sqlite "system:sqlite3"
 }
@@ -26,11 +21,14 @@ foreign sqlite {
 	sqlite3_column_name :: proc(stmt: rawptr, i: c.int) -> cstring ---
 	sqlite3_column_text :: proc(stmt: rawptr, i: c.int) -> cstring ---
 	sqlite3_column_bytes :: proc(stmt: rawptr, i: c.int) -> c.int ---
-	sqlite3_finalize :: proc(stmt: rawptr) -> c.int ---
+	sqlite3_reset :: proc(stmt: rawptr) -> c.int ---
+	sqlite3_clear_bindings :: proc(stmt: rawptr) -> c.int ---
+	sqlite3_exec :: proc(db: rawptr, sql: cstring, callback, data, error: rawptr) -> c.int ---
 	sqlite3_errmsg :: proc(db: rawptr) -> cstring ---
 }
 
 db: rawptr
+statements: map[string]rawptr
 Row :: map[string]string
 cs :: strings.clone_to_cstring
 
@@ -43,17 +41,27 @@ check_db :: proc(rc: c.int) {
 }
 
 query :: proc(sql: cstring, args: ..string) -> (rows: [dynamic]Row) {
-	stmt: rawptr
-	check_db(sqlite3_prepare_v2(db, sql, -1, &stmt, nil))
-	defer sqlite3_finalize(stmt)
+	// Only constant SQL enters this cache. The single event loop runs each
+	// statement to completion before the next call. Bound data is borrowed
+	// until clear_bindings, before the poll batch arena is reset.
+	stmt := statements[string(sql)]
+	if stmt == nil {
+		check_db(sqlite3_prepare_v2(db, sql, -1, &stmt, nil))
+		statements[string(sql)] = stmt
+	}
+	defer {
+		check_db(sqlite3_reset(stmt))
+		check_db(sqlite3_clear_bindings(stmt))
+	}
 	for s, i in args {
-		check_db(sqlite3_bind_text(stmt, c.int(i + 1), cs(s), c.int(len(s)), nil))
+		ptr := cstring(raw_data(s)) if len(s) != 0 else cstring("")
+		check_db(sqlite3_bind_text(stmt, c.int(i + 1), ptr, c.int(len(s)), nil))
 	}
 	for {
 		rc := sqlite3_step(stmt)
 		if rc == 101 {break}
 		if rc != 100 {check_db(rc)}
-		r := make(Row)
+		r := make(Row, int(sqlite3_column_count(stmt)))
 		for j: c.int = 0; j < sqlite3_column_count(stmt); j += 1 {
 			key := strings.clone(string(sqlite3_column_name(stmt, j)))
 			ptr := sqlite3_column_text(stmt, j)
@@ -71,63 +79,80 @@ one :: proc(sql: cstring, args: ..string) -> Row {
 	return rows[0]
 }
 
-encode :: proc(value: any) -> string {
-	b, err := json.marshal(value)
-	assert(err == nil)
-	return string(b)
-}
-
-decode :: proc(s: string) -> json.Value {
-	v, err := json.parse_string(s, .JSON, true)
-	if err != nil {return nil}
-	return v
-}
-
 open_store :: proc() {
 	check_db(sqlite3_open("pai.db", &db))
-	query("pragma journal_mode=WAL")
-	query("pragma synchronous=FULL")
-	query("begin immediate")
-	query(
-		`create table if not exists sessions(
-		id text primary key, cwd text, parent text, program text, argv text,
-		native text default '', can_load integer default 0, commands text default '[]',
-		status text default 'starting', error text default '')`,
+	// Startup DDL runs once. Only recurring statements enter the cache.
+	check_db(
+		sqlite3_exec(
+			db,
+			`
+		pragma journal_mode=WAL;
+		pragma synchronous=FULL;
+		begin immediate;
+		create table if not exists sessions(
+			id text primary key, cwd text, parent text, program text, argv text,
+			native text default '', can_load integer default 0, commands text default '[]',
+			status text default 'starting', error text default '');
+		create table if not exists turns(
+			turn integer primary key, id text, sender text, prompt text, status text default 'queued',
+			result text default '', reason text default '');
+		create table if not exists receipts(
+			id text, sender text, key text, turn integer, primary key(id,sender,key));
+		create index if not exists mailbox on turns(id,status,turn);
+		create index if not exists history on turns(id,turn);
+		create table if not exists events(
+			seq integer primary key, id text, turn integer, kind text, detail text,
+			at integer default (unixepoch()));
+		create index if not exists timeline on events(id,seq);
+		create temp table pending(ticket integer primary key, id text not null, turn integer not null, rpc text not null, params text not null, unique(id,rpc));
+		create unique index if not exists one_active on turns(id)
+			where status in ('running','cancelling');
+		-- Persistent guards also apply to databases made by older Pai builds.
+		create trigger if not exists turn_insert before insert on turns
+			when new.status is not 'queued' or not exists (select 1 from sessions where id=new.id)
+			begin select raise(abort,'invalid new turn'); end;
+		create trigger if not exists turn_edge before update of status on turns
+			when old.status is null or new.status is null or not (
+			(old.status='queued' and new.status in ('running','failed','cancelled')) or
+			(old.status='running' and new.status='cancelling') or
+			(old.status in ('running','cancelling') and new.status in ('done','cancelled','incomplete','failed','uncertain')))
+			begin select raise(abort,'invalid turn transition'); end;
+		insert into events(id,turn,kind,detail)
+			select id,turn,'uncertain','daemon restarted' from turns where status in ('running','cancelling');
+		update turns set status='uncertain', reason='daemon restarted' where status in ('running','cancelling');
+		update sessions set status=case when native='' then 'failed' else 'offline' end,
+			commands='[]', error='daemon restarted' where status not in ('offline','failed');
+		-- Install this guard after recovery so previous versions' live status
+		-- values are accepted on upgrade. Older binaries can still reopen the file.
+		create temp trigger session_edge before update of status,native on sessions
+			when (old.native!='' and new.native is not old.native) or not (
+			(old.status='starting' and new.status='failed' and new.native='') or
+			(old.status='starting' and new.status='idle' and new.native!='') or
+			(old.status='offline' and new.status='starting' and old.can_load=1 and old.native!='') or
+			(old.status in ('idle','starting') and new.status='offline' and new.native!=''))
+			begin select raise(abort,'invalid session transition'); end;
+		-- Session availability belongs to the session. Active work and permission
+		-- status are projections, never a second writable copy of a turn state.
+		create temp view visible as
+			select s.rowid created,s.id,s.native,s.parent,s.cwd,s.program,s.error,s.can_load,s.commands,
+			case when exists (select 1 from pending p where p.id=s.id) then 'permission'
+			else coalesce((select status from turns t where t.id=s.id
+				and t.status in ('running','cancelling')),s.status) end as status
+			from sessions s;
+		create index if not exists workspace on sessions(cwd);
+		commit;
+	`,
+			nil,
+			nil,
+			nil,
+		),
 	)
-	query(
-		`create table if not exists turns(
-		turn integer primary key, id text, sender text, prompt text, status text default 'queued',
-		result text default '', reason text default '')`,
-	)
-	query(
-		`create table if not exists receipts(
-		id text, sender text, key text, turn integer, primary key(id,sender,key))`,
-	)
-	query("create index if not exists mailbox on turns(id,status,turn)")
-	query("create index if not exists history on turns(id,turn)")
-	query(
-		`create table if not exists events(
-		seq integer primary key, id text, turn integer, kind text, detail text,
-		at integer default (unixepoch()))`,
-	)
-	query("create index if not exists timeline on events(id,seq)")
-	query("create temp table pending(ticket integer primary key, id text, rpc text, params text)")
-	query(
-		`insert into events(id,turn,kind,detail)
-		select id,turn,'uncertain','daemon restarted' from turns where status in ('running','cancelling')`,
-	)
-	query(
-		"update turns set status='uncertain', reason='daemon restarted' where status in ('running','cancelling')",
-	)
-	query(
-		"update sessions set status='offline', commands='[]', error='daemon restarted' where status not in ('offline','failed')",
-	)
-	query("commit")
+	statements = make(map[string]rawptr, 32, heap)
 }
 
 event :: proc(id, turn, kind: string, detail := "") {
 	query("insert into events(id,turn,kind,detail) values(?,?,?,?)", id, turn, kind, detail)
-	changed = true
+	if kind != "tool_call" && kind != "tool_call_update" {dirty[strings.clone(id)] = true}
 }
 
 session :: proc(id, cwd: string) -> Row {
@@ -135,13 +160,7 @@ session :: proc(id, cwd: string) -> Row {
 }
 
 get_turn :: proc(id, turn: string) -> Row {
-	return one(
-		`select *,id||':'||turn as ref from turns where id=? and (?='' or turn=?)
-		order by turn desc limit 1`,
-		id,
-		turn,
-		turn,
-	)
+	return one("select *,id||':'||turn as ref from turns where id=? and turn=?", id, turn)
 }
 
 enqueue :: proc(id, sender, prompt: string, key := "") -> string {
@@ -152,24 +171,41 @@ enqueue :: proc(id, sender, prompt: string, key := "") -> string {
 	return cat(id, ":", t)
 }
 
-finish :: proc(x: ^Peer, status, reason: string) {
-	t := dec(x.turn)
+Outcome :: enum {
+	done,
+	failed,
+	incomplete,
+	cancelled,
+	uncertain,
+}
+outcomes := [Outcome]string {
+	.done       = "done",
+	.failed     = "failed",
+	.incomplete = "incomplete",
+	.cancelled  = "cancelled",
+	.uncertain  = "uncertain",
+}
+
+finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string) {
+	t := dec(work.turn)
+	status := outcomes[outcome]
 	query(
-		"update turns set status=?,reason=?,result=? where turn=?",
+		"update turns set status=?,reason=?,result=? where turn=? and id=?",
 		status,
 		reason,
-		string(x.answer[:]),
+		string(work.answer[:]),
 		t,
+		x.sid,
 	)
 	query("delete from pending where id=?", x.sid)
 	event(x.sid, t, status, reason)
-	x.turn = 0
-	clear(&x.answer)
+	delete(work.answer)
+	x.state = Idle{}
 }
 
-offline :: proc(x: ^Peer, why: string) {
+offline :: proc(x: ^Agent, why: string) {
 	query("begin")
-	if x.turn != 0 {finish(x, "uncertain", why)}
+	if work := active(x); work != nil {finish(x, work, .uncertain, why)}
 	status := "offline" if x.native != "" else "failed"
 	query("update sessions set status=?,error=?,commands='[]' where id=?", status, why, x.sid)
 	event(x.sid, "", status, why)

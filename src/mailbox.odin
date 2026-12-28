@@ -24,7 +24,7 @@ packet :: proc(r: Request, ref: string) -> Obj {
 	return p
 }
 
-read_session :: proc(c: ^Peer, r: Request, s: Row) {
+read_session :: proc(c: ^Client, r: Request, s: Row) {
 	switch r.mode {
 	case "--commands":
 		reply(c, Obj{"id" = r.id, "commands" = decode(s["commands"]), "status" = s["status"]})
@@ -47,16 +47,22 @@ read_session :: proc(c: ^Peer, r: Request, s: Row) {
 		}
 		reply(c, p)
 	case:
-		rows := query(
-			`select id||':'||turn ref,sender,status,reason,
-			prompt,case when ?='' then substr(result,1,65537) else result end result from turns
-			where id=? and (?='' or turn=?) order by turn desc limit ?`,
-			r.turn,
-			r.id,
-			r.turn,
-			r.turn,
-			dec(r.limit),
-		)
+		rows: [dynamic]Row
+		if r.turn != "" {
+			rows = query(
+				`select id||':'||turn ref,sender,status,reason,prompt,result
+				from turns where id=? and turn=?`,
+				r.id,
+				r.turn,
+			)
+		} else {
+			rows = query(
+				`select id||':'||turn ref,sender,status,reason,prompt,substr(result,1,65537) result
+				from turns where id=? order by turn desc limit ?`,
+				r.id,
+				dec(r.limit),
+			)
+		}
 		if r.turn != "" && len(rows) == 0 {
 			fail(c, "unknown turn", 3)
 			return
@@ -74,18 +80,17 @@ read_session :: proc(c: ^Peer, r: Request, s: Row) {
 	}
 }
 
-wait_for_start :: proc(c: ^Peer, id: string) {
-	c.sid = keep(id)
-	c.phase = .Waiting
-	c.deadline = 0
-	changed = true
+wait_for_start :: proc(c: ^Client, id: string) {
+	c.state = Starting{keep(id)}
 }
 
-wake :: proc(c: ^Peer) {
-	if c.sid != "" {
+wake :: proc(c: ^Client, immediate := false) {
+	switch state in c.state {
+	case Starting:
+		if !dirty[state.sid] {return}
 		s := one(
-			"select id,native,status,error,can_load,(select id||':'||max(turn) from turns where id=s.id) ref from sessions s where id=?",
-			c.sid,
+			"select id,native,status,error,can_load,(select id||':'||max(turn) from turns where id=s.id) ref from visible s where id=?",
+			state.sid,
 		)
 		if s["status"] == "starting" {return}
 		if s["error"] != "" {
@@ -94,76 +99,83 @@ wake :: proc(c: ^Peer) {
 		}
 		reply(c, s)
 		return
-	}
-	for ref in c.refs {
-		id, turn := ref_parts(ref)
-		t := one("select status,reason from turns where id=? and turn=?", id, turn)
-		status := t["status"]
-		if status != "running" && status != "queued" && status != "cancelling" {
-			reply(
-				c,
-				Row{"ref" = ref, "status" = status, "reason" = t["reason"]},
-				0 if status == "done" else 5,
-			)
-			return
+	case Waiting:
+		for ref in state.refs {
+			id, turn := ref_parts(ref)
+			if !immediate && !dirty[id] {continue}
+			t := one("select status,reason from turns where id=? and turn=?", id, turn)
+			status := t["status"]
+			if status != "running" && status != "queued" && status != "cancelling" {
+				reply(
+					c,
+					Row{"ref" = ref, "status" = status, "reason" = t["reason"]},
+					0 if status == "done" else 5,
+				)
+				return
+			}
+			// An earlier permission on this mailbox can block the requested turn.
+			if pending := one("select * from pending where id=? order by ticket limit 1", id);
+			   pending != nil {
+				reply(
+					c,
+					Obj {
+						"id" = id,
+						"status" = "permission",
+						"ticket" = pending["ticket"],
+						"ref" = cat(id, ":", pending["turn"]),
+						"request" = decode(pending["params"]),
+					},
+					6,
+				)
+				return
+			}
+			if agent(id) == nil {
+				reply(
+					c,
+					Row {
+						"ref" = ref,
+						"error" = "offline with queued work, review history before send ID --resume",
+					},
+					5,
+				)
+				return
+			}
 		}
-		// An earlier permission on this mailbox can block the requested turn.
-		if pending := one("select * from pending where id=? order by ticket limit 1", id);
-		   pending != nil {
-			reply(
-				c,
-				Obj {
-					"id" = id,
-					"status" = "permission",
-					"ticket" = pending["ticket"],
-					"ref" = cat(id, ":", dec(agent(id).turn)),
-					"request" = decode(pending["params"]),
-				},
-				6,
-			)
-			return
-		}
-		if agent(id) == nil {
-			reply(
-				c,
-				Row {
-					"ref" = ref,
-					"error" = "offline with queued work, review history before send ID --resume",
-				},
-				5,
-			)
-			return
-		}
+	case Reading, Writing, nil:
 	}
 }
 
-wait_turns :: proc(c: ^Peer, r: Request) {
-	c.refs = make([dynamic]string, 0, len(r.args), heap)
+wait_turns :: proc(c: ^Client, r: Request) {
+	c.state = Waiting {
+		refs = make([dynamic]string, 0, len(r.args), heap),
+	}
+	w := &c.state.(Waiting)
+	if r.timeout > 0 {w.deadline = ms() + r.timeout * 1000}
 	for ref in r.args {
 		id, turn := ref_parts(ref)
-		if session(id, r.cwd) == nil {
-			fail(c, "unknown session in this directory", 3)
-			return
+		if !valid_ref(ref) {fail(c, "invalid wait reference", 2); return}
+		t: Row
+		if turn == "" {
+			t = one(
+				"select id||':'||turn ref from turns join sessions using(id) where id=? and cwd=? order by turn desc limit 1",
+				id,
+				r.cwd,
+			)
+		} else {
+			t = one(
+				"select id||':'||turn ref from turns join sessions using(id) where id=? and turn=? and cwd=?",
+				id,
+				turn,
+				r.cwd,
+			)
 		}
-		t := one(
-			`select id||':'||turn ref from turns where id=? and (?='' or turn=?)
-			order by turn desc limit 1`,
-			id,
-			turn,
-			turn,
-		)
-		if t == nil {
-			fail(c, "unknown turn", 3)
-			return
-		}
-		append(&c.refs, keep(t["ref"]))
+		if t == nil {fail(c, "unknown turn", 3); return}
+		append(&w.refs, keep(t["ref"]))
 	}
-	c.phase = .Waiting
-	c.deadline = 0 if r.timeout == 0 else ms() + r.timeout * 1000
-	wake(c)
+	wake(c, true)
 }
 
-create :: proc(c: ^Peer, r: Request) {
+create :: proc(c: ^Client, r: Request) {
 	if len(r.args) == 0 || (r.parent != "" && session(r.parent, r.cwd) == nil) {
 		fail(c, "invalid executable or parent in this directory", 3)
 		return
@@ -198,65 +210,77 @@ create :: proc(c: ^Peer, r: Request) {
 	wait_for_start(c, id)
 }
 
-send :: proc(c, x: ^Peer, r: Request, s: Row) {
-	if r.mode == "--select" {
-		select_option(c, x, r)
-		return
+// Validate the flat IPC envelope once. A prompt, a permission answer and a
+// native resume are mutually exclusive, with different data and authority.
+Prompt :: struct {
+	text, sender, key: string,
+}
+Choice :: struct {
+	ticket, option: string,
+}
+Resume :: struct {
+	environment: []string,
+}
+Delivery :: union {
+	Prompt,
+	Choice,
+	Resume,
+}
+
+delivery :: proc(r: Request) -> Delivery {
+	if r.turn != "" {return nil}
+	switch r.mode {
+	case "":
+		if !valid_message(r.message) || r.option != "" || r.ticket != "" {return nil}
+		return Prompt{r.message, r.sender, r.key}
+	case "--select":
+		if r.message != "" || r.key != "" || r.ticket == "" || r.option == "" {return nil}
+		return Choice{r.ticket, r.option}
+	case "--resume":
+		if r.message != "" || r.key != "" || r.option != "" || r.ticket != "" {return nil}
+		return Resume{r.environment}
 	}
-	if r.mode == "--resume" {
-		if x != nil || s["native"] == "" || s["can_load"] != "1" {
-			fail(c, "need an offline native session with loadSession")
-			return
-		}
-		if launch(s, r.environment) == nil {
-			fail(c, "cannot relaunch agent")
-			return
-		}
-		query("update sessions set status='starting',error='' where id=?", r.id)
-		wait_for_start(c, r.id)
-		return
-	}
+	return nil
+}
+
+submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt) {
 	// Return the original receipt even after an ambiguous disconnect. A key
 	// never authorizes another attempt at agent-side effects.
-	if r.key != "" {
+	if m.key != "" {
 		t := one(
 			`select t.turn,t.prompt from receipts r join turns t on r.turn=t.turn
 			where r.id=? and r.sender=? and r.key=?`,
-			r.id,
-			r.sender,
-			r.key,
+			s["id"],
+			m.sender,
+			m.key,
 		)
 		if t != nil {
-			if t["prompt"] != r.message {
+			if t["prompt"] != m.text {
 				fail(c, "key already used with a different prompt", 2)
 				return
 			}
-			reply(c, Row{"ref" = cat(r.id, ":", t["turn"]), "status" = "accepted"})
+			reply(c, Row{"ref" = cat(s["id"], ":", t["turn"]), "status" = "accepted"})
 			return
 		}
 	}
-	if x == nil || x.phase == .Initialize || x.phase == .Setup {
+	if x == nil || s["status"] != "idle" {
 		fail(c, "session unavailable, check ls and send ID --resume")
 		return
 	}
-	if len(r.message) == 0 || len(r.message) > 65536 {
-		fail(c, "invalid message", 2)
-		return
-	}
-	if !advertised(r.message, s["commands"]) {
+	if !advertised(m.text, s["commands"]) {
 		fail(c, "command not advertised, check read ID --commands")
 		return
 	}
 	query("begin")
-	ref := enqueue(r.id, r.sender, r.message, r.key)
-	query("commit")
+	ref := enqueue(s["id"], m.sender, m.text, m.key)
+	commit_mailbox(x)
 	reply(c, Row{"ref" = ref, "status" = "accepted"})
-	dispatch(x)
 }
 
-stop :: proc(c, x: ^Peer, r: Request) {
+stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 	if r.mode == "--close" {
-		if x == nil || x.phase != .Idle {
+		if x == nil {fail(c, "close requires an idle agent"); return}
+		if _, idle := x.state.(Idle); !idle {
 			fail(c, "close requires an idle agent")
 			return
 		}
@@ -282,15 +306,18 @@ stop :: proc(c, x: ^Peer, r: Request) {
 			return
 		}
 	}
-	if x == nil || x.phase != .Running {
-		fail(c, "no running turn", 3)
-		return
-	}
-	cancel(x)
-	reply(c, Row{"status" = "cancelling", "ref" = cat(r.id, ":", dec(x.turn))})
+	if x == nil {fail(c, "no running turn", 3); return}
+	work, running := x.state.(Running)
+	if !running ||
+	   (r.turn != "" && dec(work.turn) != r.turn) {fail(c, "no running turn", 3); return}
+	cancel(x, work)
+	reply(c, Row{"status" = "cancelling", "ref" = cat(r.id, ":", dec(work.turn))})
 }
 
-handle :: proc(c: ^Peer, r: Request) {
+handle :: proc(c: ^Client, r: Request) {
+	if (r.turn != "" && !valid_turn(r.turn)) || (r.source != "" && !valid_ref(r.source, true)) {
+		fail(c, "invalid turn reference", 2); return
+	}
 	if r.sender != "" && session(r.sender, r.cwd) == nil {
 		fail(c, "sender outside this directory", 3)
 		return
@@ -309,7 +336,7 @@ handle :: proc(c: ^Peer, r: Request) {
 			`select id,parent,program,status,can_load,error,
 			(select count(*) from turns t where t.id=s.id and t.status='queued') queued,
 			(select max(turn) from turns t where t.id=s.id) latest
-			from sessions s where cwd=? order by rowid desc`,
+			from visible s where cwd=? order by created desc`,
 			r.cwd,
 		)
 		reply(c, struct {
@@ -320,19 +347,55 @@ handle :: proc(c: ^Peer, r: Request) {
 	case "wait":
 		wait_turns(c, r)
 	case:
-		s := session(r.id, r.cwd)
+		s: Row
+		if r.cmd == "read" {
+			s = one(
+				"select id,native,status,error,commands from visible where id=? and cwd=?",
+				r.id,
+				r.cwd,
+			)
+		} else if r.cmd == "send" && r.mode == "--resume" {
+			s = session(r.id, r.cwd)
+		} else {
+			s = one("select id,status,commands from sessions where id=? and cwd=?", r.id, r.cwd)
+		}
 		if s == nil {
 			fail(c, "unknown session in this directory", 3)
 			return
 		}
-		x := agent(r.id)
 		switch r.cmd {
 		case "send":
-			send(c, x, r, s)
+			x := agent(r.id)
+			switch m in delivery(r) {
+			case Prompt:
+				submit(c, x, s, m)
+			case Choice:
+				if r.sender !=
+				   "" {fail(c, "only an operator can answer a live permission request"); return}
+				select_option(c, x, m)
+			case Resume:
+				if x != nil ||
+				   s["status"] != "offline" ||
+				   s["native"] == "" ||
+				   s["can_load"] != "1" {
+					fail(c, "need an offline native session with loadSession"); return
+				}
+				if launch(s, m.environment) == nil {fail(c, "cannot relaunch agent"); return}
+				query("update sessions set status='starting',error='' where id=?", r.id)
+				wait_for_start(c, r.id)
+			case nil:
+				fail(c, "invalid delivery", 2)
+			}
 		case "read":
+			if r.mode != "" &&
+			   r.mode != "--events" &&
+			   r.mode != "--packet" &&
+			   r.mode != "--commands" {fail(c, "invalid read mode", 2); return}
 			read_session(c, r, s)
 		case "stop":
-			stop(c, x, r)
+			if r.mode != "" &&
+			   (r.mode != "--close" || r.turn != "") {fail(c, "invalid stop mode", 2); return}
+			stop(c, agent(r.id), r)
 		case:
 			fail(c, "unknown command", 2)
 		}

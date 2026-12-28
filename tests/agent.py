@@ -47,7 +47,7 @@ for line in sys.stdin:
             if mode == "lost":
                 emit(id=rid, error={"code": -32000, "message": "missing session"})
                 continue
-            emit(id=rid, result={})
+            emit(id=rid, result={"sessionId": "other"} if mode == "swapped" else {})
         else:
             emit(id=rid, result={"sessionId": session})
         update("available_commands_update", availableCommands=[{"name": "echo", "description": "Echo"}])
@@ -63,17 +63,26 @@ for line in sys.stdin:
         if text == "broken":
             print("bad frame", flush=True)
             continue
-        if text == "fail":
+        if text == "wrong-id":
+            emit(id=rid + 1, result={"stopReason": "end_turn"})
+        elif text == "large":
+            for _ in range(6):
+                chunk("x" * 131072)
+            finish()
+        elif text == "fail":
             emit(id=rid, error={"code": -32001, "message": "mock failure"})
             active = None
-        elif text == "permission":
+        elif text in ("permission", "duplicate"):
             pending = True
-            emit(id="approval", method="session/request_permission", params={
+            params = {
                 "sessionId": session,
                 "toolCall": {"toolCallId": "1", "title": "Check file"},
                 "options": [{"optionId": kind, "kind": kind, "name": kind}
                             for kind in ("allow_once", "reject_once", "allow_always")]
-            })
+            }
+            emit(id="approval", method="session/request_permission", params=params)
+            if text == "duplicate":
+                emit(id="approval", method="session/request_permission", params=params)
         elif text == "delegate":
             import subprocess
             pai = os.environ["TEST_PAI"]

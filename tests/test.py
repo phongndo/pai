@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -34,6 +36,39 @@ def read(ref):
 
 def wait(ref, code=0):
     return call("wait", ref, "--timeout", "5", code=code)
+
+
+def check_constraints(running, queued, finished):
+    db = sqlite3.connect(state / "pai.db")
+    try:
+        for ref, invalid in [(running, "queued"), (queued, "running"),
+                             (queued, "done"), (finished, "running"), (finished, "bogus")]:
+            try:
+                db.execute("update turns set status=? where turn=?", (invalid, ref.split(":")[1]))
+            except sqlite3.IntegrityError:
+                pass
+            else:
+                raise AssertionError((ref, invalid))
+            finally:
+                db.rollback()
+    finally:
+        db.close()
+
+
+def invalid_delivery(sid):
+    # Bypass the CLI parser and exercise the daemon's IPC boundary directly.
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(3)
+        here = Path.cwd()
+        try:
+            os.chdir(state)
+            sock.connect("pai.sock")
+        finally:
+            os.chdir(here)
+        data = dict(cmd="send", id=sid, mode="--resume", message="never enqueue",
+                    cwd=str(project.resolve()), limit=1)
+        sock.sendall(json.dumps(data).encode() + b"\n")
+        assert sock.makefile("rb").readline().startswith(b"2")
 
 
 def kill():
@@ -146,6 +181,13 @@ def run():
     assert read(queued)["status"] == "queued"
     call("stop", dropped)
     assert wait(dropped, 5)["status"] == "cancelled"
+    check_constraints(hold, queued, dropped)
+    invalid_delivery(a)
+    for suffix in ("", "01", "1.0", "1e0", "1:2", "9223372036854775808"):
+        call("stop", a + ":" + suffix, code=2)
+        call("wait", a + ":" + suffix, code=2)
+    assert call("read", a)["status"] == "running"
+    assert call("ls")["sessions"][1]["queued"] == "1"
     other = send(b, "/echo 派", sender=a)
     assert call("wait", hold, other, "--timeout", "3")["ref"] == other
     assert read(other)["result"] == "echo /echo 派" and read(other)["sender"] == a
@@ -154,6 +196,7 @@ def run():
     assert wait(hold, 5)["status"] == "cancelled"
     wait(queued)
     assert read(queued)["result"] == "echo after"
+    assert call("read", a)["status"] == "idle"
     assert len(call("read", a, "--limit", "2")["turns"]) == 2
     call("read", a, "--limit", "0", code=2)
     print("parallel workers, serialization, cancellation and workspace checks passed")
@@ -183,6 +226,8 @@ def run():
         perm = send(a, "permission")
         blocked = send(a, "blocked")
         req = wait(blocked, 6)
+        assert call("read", a)["status"] == "permission"
+        assert next(s for s in call("ls")["sessions"] if s["id"] == a)["status"] == "permission"
         assert req["request"]["toolCall"]["title"] == "Check file"
         assert req["ref"] == perm
         ticket = req["ticket"]
@@ -197,6 +242,13 @@ def run():
             assert read(perm)["result"] == opt
         call("send", a, "--select", ticket, "allow_once", code=1)
         wait(blocked)
+    large = send(b, "large")
+    wait(large)
+    assert read(large)["result"] == "x" * 786432
+    assert read(b)["result"].endswith("…")
+    short = send(b, "small")
+    wait(short)
+    assert read(short)["result"] == "echo small"
     print("concurrent submissions, partial results and permission checks passed")
 
     call("send", a, "-", stdin="invalid\x00message", code=2)
@@ -224,18 +276,32 @@ def run():
     stubborn = new()
     abandoned = send(stubborn, "ignore-cancel")
     call("stop", abandoned)
+    assert call("read", stubborn)["status"] == "cancelling"
+    call("stop", abandoned, code=3)
     assert call("wait", abandoned, "--timeout", "9", code=5)["status"] == "uncertain"
     assert read(abandoned)["reason"] == "ACP deadline expired"
     new("wrong", code=1)
     fresh = new("fresh")
     call("stop", fresh, "--close")
     call("send", fresh, "--resume", code=1)
-    lost = new("lost")
-    call("stop", lost, "--close")
-    call("send", lost, "--resume", code=1)
-    for text in ("crash", "broken"):
+    for mode in ("lost", "swapped"):
+        lost = new(mode)
+        native = call("read", lost)["native"]
+        call("stop", lost, "--close")
+        call("send", lost, "--resume", code=1)
+        offline = call("read", lost)
+        assert offline["native"] == native and offline["status"] == "offline"
+    for text in ("crash", "broken", "wrong-id"):
         assert wait(send(b, text), 5)["status"] == "uncertain"
         call("send", b, "--resume")
+    duplicate = send(b, "duplicate")
+    # Both requests may reach the daemon in separate socket reads.
+    for _ in range(100):
+        if read(duplicate)["status"] == "uncertain":
+            break
+        time.sleep(0.01)
+    assert wait(duplicate, 5)["reason"] == "duplicate ACP permission id"
+    call("send", b, "--resume")
     before = call("read", a)["native"]
     old = call("send", a, "--key", "pending", "hold")["ref"]
     later = send(a, "not yet")

@@ -1,0 +1,154 @@
+package pai
+
+import "core:c"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import p "core:sys/posix"
+import "core:time"
+import "core:unicode/utf8"
+
+Request :: struct {
+	cmd, cwd:                              string,
+	sender, id, turn:                      string `json:",omitempty"`,
+	message, parent, source, key:          string `json:",omitempty"`,
+	mode, option, ticket:                  string `json:",omitempty"`,
+	objective, decisions, artifacts, open: string `json:",omitempty"`,
+	limit, timeout:                        int,
+	args, environment:                     []string `json:",omitempty"`,
+}
+
+cat :: proc(parts: ..string) -> string {return strings.concatenate(parts)}
+Obj :: json.Object
+Val :: json.Value
+Arr :: json.Array
+str :: proc(v: Val) -> string {return v.(string) or_else ""}
+obj :: proc(v: Val) -> Obj {return v.(Obj) or_else nil}
+arr :: proc(v: Val) -> Arr {return v.(Arr) or_else nil}
+num :: proc(s: string) -> int {
+	n, _ := strconv.parse_int(s, 10)
+	return n
+}
+dec :: proc(n: int) -> string {return fmt.tprint(n)}
+
+encode :: proc(value: any) -> string {
+	b, err := json.marshal(value)
+	assert(err == nil)
+	return string(b)
+}
+
+decode :: proc(s: string) -> json.Value {
+	v, err := json.parse_string(s, .JSON, true)
+	if err != nil {return nil}
+	return v
+}
+
+ref_parts :: proc(ref: string) -> (string, string) {
+	if i := strings.index_byte(ref, ':'); i >= 0 {return ref[:i], ref[i + 1:]}
+	return ref, ""
+}
+
+// SQL integer affinity accepts spellings such as 1e2. A selector is a
+// canonical decimal turn number, especially when stopping work.
+valid_turn :: proc(s: string) -> bool {
+	if len(s) == 0 || len(s) > 19 || s[0] == '0' {return false}
+	for b in transmute([]byte)s {if b < '0' || b > '9' {return false}}
+	return len(s) < 19 || s <= "9223372036854775807"
+}
+
+valid_ref :: proc(ref: string, exact := false) -> bool {
+	id, t := ref_parts(ref)
+	return id != "" && (valid_turn(t) || (!exact && id == ref))
+}
+
+valid_message :: proc(s: string) -> bool {
+	return len(s) > 0 && len(s) <= 65536 && utf8.valid_string(s) && !strings.contains(s, "\x00")
+}
+
+address :: proc() -> (a: p.sockaddr_un) {
+	a.sun_family = .UNIX
+	for b, i in "pai.sock" {a.sun_path[i] = c.char(b)}
+	when ODIN_OS == .Darwin {a.sun_len = size_of(a)}
+	return
+}
+
+connect :: proc() -> p.FD {
+	fd := p.socket(.UNIX, .STREAM)
+	addr := address()
+	if p.connect(fd, auto_cast &addr, size_of(addr)) == .OK {return fd}
+	p.close(fd)
+	return -1
+}
+
+start :: proc(exe: string) -> p.FD {
+	if fd := connect(); fd >= 0 {return fd}
+	argv := [3]cstring{cs(exe), "--daemon", nil}
+	empty := [1]cstring{nil}
+	inherited: [dynamic]p.FD
+	if d := p.opendir("/dev/fd"); d != nil {
+		for e := p.readdir(d); e != nil; e = p.readdir(d) {
+			n := num(string(cstring(&e.d_name[0])))
+			if n > 2 {append(&inherited, p.FD(n))}
+		}
+		p.closedir(d)
+	} else {
+		limit := p.FD(p.sysconf(._OPEN_MAX))
+		for i: p.FD = 3; i < limit; i += 1 {append(&inherited, i)}
+	}
+	pid := p.fork()
+	if pid == 0 {
+		p.setsid()
+		null := p.open("/dev/null", {.RDWR})
+		for i: p.FD = 0; i < 3; i += 1 {p.dup2(null, i)}
+		if null > 2 {p.close(null)}
+		// Discard unrelated descriptors inherited from the invoking process.
+		for fd in inherited {p.close(fd)}
+		p.execve(argv[0], raw_data(argv[:]), raw_data(empty[:]))
+		p._exit(1)
+	}
+	if pid < 0 {die("cannot start daemon", 1)}
+	for i in 0 ..< 150 {
+		time.sleep(time.Duration(min(i + 1, 20)) * time.Millisecond)
+		if fd := connect(); fd >= 0 {return fd}
+	}
+	die("daemon startup failed, check state directory and permissions", 1)
+}
+
+call_daemon :: proc(r: Request) -> (int, string) {
+	exe := os.get_executable_path(context.allocator) or_else ""
+	home := state_dir()
+	p.umask(p.S_IRWXG + p.S_IRWXO)
+	p.mkdir(cs(home), p.S_IRWXU)
+	st: p.stat_t
+	if p.lstat(cs(home), &st) != .OK ||
+	   !p.S_ISDIR(st.st_mode) ||
+	   st.st_uid != p.getuid() ||
+	   st.st_mode & (p.S_IRWXG + p.S_IRWXO) != {} ||
+	   p.chdir(cs(home)) != .OK {
+		die("expected private state directory (0700) owned by current user")
+	}
+	wire := cat(encode(r), "\n")
+	if len(wire) > MAX_FRAME {die("request too large")}
+	fd := start(exe)
+	for len(wire) > 0 {
+		n := p.write(fd, raw_data(wire), c.size_t(len(wire)))
+		if n <= 0 {die("IPC write failed, verify with ls and read before retrying", 1)}
+		wire = wire[n:]
+	}
+	out: [dynamic]byte
+	buf: [16384]byte
+	for {
+		n := p.read(fd, &buf[0], len(buf))
+		if n <= 0 {break}
+		append(&out, ..buf[:n])
+		if out[len(out) - 1] == '\n' {break}
+	}
+	if len(out) < 3 ||
+	   out[len(out) - 1] !=
+		   '\n' {die("daemon disconnected, verify with ls and read before retrying", 1)}
+	code := int(out[0] - '0')
+	payload := string(out[1:len(out) - 1])
+	return code, payload
+}
