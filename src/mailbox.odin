@@ -589,10 +589,13 @@ handle :: proc(c: ^Client, req: Request) {
 		return
 	}
 	switch r.cmd {
+	case "presence":
+		record_presence(c, r)
 	case "hook":
 		manage_hooks(c, r)
 	case "ls":
 		if r.mode == "--health" {health(c, r.cwd); return}
+		if r.scope == "--external" {list_external(c, r); return}
 		list_sessions(c, r)
 	case "new":
 		create(c, r)

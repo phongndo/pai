@@ -994,6 +994,100 @@ def resources():
     print("backpressure, dormant mailboxes, notifications and bounded cleanup passed")
 
 
+def integrations():
+    home = root / "integrations"
+    home.mkdir()
+    path = root / "mock-bin"
+    path.mkdir()
+    for name in ("claude", "pi", "agy", "codex", "fx", "grok", "copilot", "kiro-cli", "opencode", "muse"):
+        (path / name).symlink_to(sys.executable)
+    previous = env.copy()
+    for key in ("CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"):
+        env.pop(key, None)
+    env.update(HOME=str(home), PATH=str(path))
+    try:
+        call("install", "--all", sender="untrusted", code=1)
+        call("install", "integrations", "pi", "unknown", code=2)
+        dry = call("install", "--all", "--dry-run")["targets"]
+        assert len(dry) == 10 and all(r["detected"] and not r["shared"] for r in dry)
+        assert not list(home.iterdir()) and not state.exists()
+        settings = home / ".claude" / "settings.json"
+        settings.parent.mkdir(mode=0o700)
+        original = """{
+  "hooks" : { "Stop": [ {"hooks":[{"type":"command","command":"keep"}]} ], "SessionEnd": [] },
+  "custom": [1.000000000000000001, true, {"雪":"雪"}]
+}
+"""
+        settings.write_text(original)
+        ordered = call("install", "integrations", "--all")["targets"]
+        assert len(ordered) == 10
+        bridges = {r["target"]: Path(r["bridge_path"]) for r in ordered if r["bridge_status"] != "unsupported"}
+        assert set(bridges) == {"agy", "claude", "codex", "fx", "grok", "copilot", "pi"}
+        before = {name: f.read_bytes() for name, f in bridges.items()}
+        assert len(json.loads(settings.read_text())["hooks"]["Stop"]) == 2
+        call("install", "--all")
+        assert all(f.read_bytes() == before[n] for n, f in bridges.items())
+        assert "1.000000000000000001" in settings.read_text()
+        assert not state.exists()
+        # Replay the installed command lines as the actual harness would.
+        import shlex
+        for name in bridges:
+            if name == "pi":
+                assert b"agent_settled" in before[name]
+                cmd = ["pai", "hook", "ingest", "pi", "SessionStart"]
+            else:
+                conf = json.loads(before[name])
+                hooks = conf["pai-v1" if name == "agy" else "hooks"]
+                group = hooks["sessionStart" if name == "copilot" else "SessionStart"][-1]
+                entry = group if name in ("agy", "copilot") else group["hooks"][0]
+                cmd = shlex.split(entry.get("bash", entry.get("command")))
+            assert cmd[:4] == ["pai", "hook", "ingest", name]
+            body = dict(cwd=str(project.resolve()), session_id="private-native", hook_event_name="SessionStart",
+                        transcript_path="private-body", last_assistant_message="private-body")
+            if name in ("agy", "grok", "copilot"):
+                body["conversationId" if name == "agy" else "sessionId"] = body.pop("session_id")
+                body["hookEventName"] = body.pop("hook_event_name")
+            for sender, directory in (("controlled", project), ("", root), ("", project)):
+                r = subprocess.run([pai, *cmd[1:]], cwd=directory, env={**env, "PAI_SESSION":sender},
+                                   input=json.dumps(body), text=True, capture_output=True, timeout=6)
+                assert r.returncode == 0 and not r.stdout and not r.stderr
+        external = call("ls", "--external")["external"]
+        assert {e["harness"] for e in external} == set(bridges) and len(external) == 7
+        assert not call("ls")["sessions"] and not call("ls", "--external", cwd=root)["external"]
+        page = call("wait", "--project", "--event", "native.started", "--timeout", "2")
+        assert len(page["events"]) == 7 and "private-" not in json.dumps(page)
+        assert all(b"private-" not in f.read_bytes() for f in state.glob("pai.db*"))
+        call("send", external[0]["id"], "forbidden", code=3)
+        kill()
+        assert call("ls", "--external")["external"] == external
+        # Preserve an unrelated edit made after installation.
+        edited = json.loads(bridges["codex"].read_text())
+        edited["extra"] = [42]
+        bridges["codex"].write_text(json.dumps(edited))
+        env["PATH"] = ""
+        call("uninstall", "--all", "--dry-run")
+        call("uninstall", "--all")
+        assert json.loads(bridges["codex"].read_text()) == {"extra": [42]}
+        assert settings.read_text() == original, settings.read_text()
+        assert all(not f.exists() for n,f in bridges.items() if n not in ("claude","codex"))
+        assert all(not Path(row["path"]).exists() for row in ordered)
+        for invalid in ('{"hooks": {}, "hooks": {}}', '{"hooks": {"Stop": null}}', "// comment", "[1]"):
+            settings.write_text(invalid)
+            call("install", "claude", code=1)
+            assert settings.read_text() == invalid
+        settings.write_bytes(before["claude"].replace(b'"timeout":4', b'"timeout":20'))
+        call("uninstall", "claude", code=1)
+        assert b'"timeout":20' in settings.read_bytes()
+        settings.unlink()
+        settings.symlink_to(bridges["codex"])
+        call("install", "claude", code=1)
+        assert json.loads(bridges["codex"].read_text()) == {"extra":[42]}
+        print("detected integrations, safe config round trip, passive observations and isolation passed")
+    finally:
+        env.clear()
+        env.update(previous)
+
+
 def hooks():
     sid = new()
     log = project / "hook-output"
@@ -1119,6 +1213,10 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
     try:
         state = root / "coord"
+        env["PAI_HOME"] = str(state)
+        integrations()
+        kill()
+        state = root / "hooks"
         env["PAI_HOME"] = str(state)
         hooks()
         kill()

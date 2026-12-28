@@ -29,6 +29,7 @@ HELP :: `pai [--json] COMMAND  ·  sessions in the current directory
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   stop ID --prune KEEP             prune older settled turns after closing
   ls [--health]                    list sessions or check workers and limits
+  ls --external                    native sessions last observed here
   ls --children [ID] | --siblings [ID]  use @name in place of IDs
   ls --harnesses [--installed]      show known launch commands
   hook add EVENT ./PROGRAM [--timeout S]  register a local callback
@@ -153,6 +154,8 @@ parse :: proc(
 		case "ls":
 			if r.scope != "" {return {}, "unexpected scope argument", false}
 			switch flag {
+			case "--external":
+				if r.mode != "" {return {}, "choose one list scope", false}; r.scope = flag
 			case "--children", "--siblings":
 				if r.mode != "" {return {}, "choose one list scope", false}
 				r.scope = flag
@@ -359,6 +362,10 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 			fmt.sbprintln(&out, str(data["ref"]), str(data["status"]), str(data["reason"]))
 		}
 	case "ls":
+		if "external" in data {
+			for item in arr(data["external"]) {s := obj(item); fmt.sbprintln(&out, str(s["id"]), str(s["harness"]), str(s["last_event"]), str(s["seen"]))}
+			return strings.to_string(out)
+		}
 		if "workers" in data {return cat(encode(data), "\n")}
 		for item in arr(data["sessions"]) {
 			s := obj(item)
@@ -437,6 +444,7 @@ cli :: proc(argv: []string) {
 		if machine {fmt.println(encode(Obj{"schema_version" = i64(1), "shell" = "zsh", "script" = script}))} else {fmt.print(script)}
 		return
 	}
+	if len(args) >= 2 && args[0] == "hook" && args[1] == "ingest" {ingest(args[2:]); return}
 	if env("PAI_HOOK") != "" &&
 	   args[0] != "read" &&
 	   args[0] != "ls" &&

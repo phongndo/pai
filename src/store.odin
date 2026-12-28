@@ -174,7 +174,9 @@ open_store :: proc() {
         create temp trigger check_parent after update of status on turns
           when new.status not in ('queued','running','cancelling')
           begin insert or ignore into settling select parent from sessions where id=new.id and parent!='';end;
-        create temp view sources as select id,cwd,parent from sessions;
+        create table if not exists presence(id text primary key,cwd text,harness text,last_event text,seen integer);
+        create index if not exists last_seen on presence(cwd,seen desc,id);
+        create temp view sources as select id,cwd,parent from sessions union all select id,cwd,'' from presence;
         create temp view feed as select e.*, case kind
             when 'created' then 'session.created' when 'ready' then 'session.ready'
             when 'resumed' then 'session.resumed' when 'offline' then 'session.closed'

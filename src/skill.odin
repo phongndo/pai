@@ -22,6 +22,9 @@ skill_targets := [?]Skill_Target {
 	{"fx", ".fx", "", "skills"},
 	{"grok", ".grok", "", "skills"},
 	{"shared", ".agents", "", "skills"},
+	{"copilot", ".copilot", "", "skills"},
+	{"kiro", ".kiro", "", "skills"},
+	{"muse", ".config", "XDG_CONFIG_HOME", "muse/skills"},
 }
 
 // A checksum detects local edits across Pai upgrades. Never adopt an
@@ -35,7 +38,11 @@ marked :: proc(body: string) -> string {
 	)
 }
 
-skill_file :: proc(path: string, remove, dry: bool) -> string {
+install_file :: proc(full: string, remove, dry: bool, bridge := "") -> string {
+	last := strings.last_index_byte(full, '/')
+	if last <= 0 {return "invalid_path"}
+	file := cs(full[last + 1:])
+	path := full[:last]
 	if !strings.has_prefix(path, "/") {return "invalid_path"}
 	// HOME itself may resolve through /var or /tmp on macOS. Do not
 	// follow symlinks below that trusted root.
@@ -67,8 +74,7 @@ skill_file :: proc(path: string, remove, dry: bool) -> string {
 	if p.fstat(parent, &st) != .OK ||
 	   st.st_uid != p.getuid() ||
 	   st.st_mode & {.IWGRP, .IWOTH} != {} {return "conflict"}
-	body := marked(SKILL)
-	file :: "SKILL.md"
+	data := ""
 	fd := p.openat(parent, file, {.NOFOLLOW, .NONBLOCK})
 	exists := fd >= 0
 	if exists {
@@ -76,47 +82,105 @@ skill_file :: proc(path: string, remove, dry: bool) -> string {
 		if p.fstat(fd, &st) != .OK ||
 		   !p.S_ISREG(st.st_mode) ||
 		   st.st_uid != p.getuid() ||
+		   st.st_nlink != 1 ||
+		   st.st_mode & {.IWGRP, .IWOTH} != {} ||
 		   st.st_size <= 0 ||
 		   st.st_size > 262144 {return "conflict"}
 		buf := make([]byte, int(st.st_size) + 1)
 		if p.read(fd, raw_data(buf), c.size_t(len(buf))) !=
 		   c.ssize_t(st.st_size) {return "conflict"}
-		data := string(buf[:len(buf) - 1])
-		end := strings.last_index(data, "\n<!-- Installed by pai ")
-		if end < 0 || marked(data[:end]) != data {return "conflict"}
-		if remove {
-			if dry {return "would_remove"}
-			if p.unlinkat(parent, file, {}) != .OK {return "error"}
-			return "removed"
-		}
-		if data == body {return "installed"}
-		if dry {return "would_update"}
+		data = string(buf[:len(buf) - 1])
 	} else {
 		if p.errno() != .ENOENT {return "conflict"}
 		if dry || remove {return missing}
+	}
+	body := ""
+	switch bridge {
+	case "":
+		if exists {
+			end := strings.last_index(data, "\n<!-- Installed by pai ")
+			if end < 0 || marked(data[:end]) != data {return "conflict"}
+		}
+		if !remove {body = marked(SKILL)}
+	case "pi":
+		extension :: #load("pi-bridge.ts", string)
+		if exists && data != extension {return "conflict"}
+		if !remove {body = extension}
+	case:
+		valid: bool
+		body, valid = bridge_json(bridge, data, remove)
+		if !valid {return "conflict"}
+	}
+	if body == data {return "absent" if remove else "installed"}
+	if len(body) > 262144 {return "conflict"}
+	if dry {return "would_remove" if remove else "would_update"}
+	unchanged :: proc(dir: p.FD, file: cstring, old: p.stat_t, original: string) -> bool {
+		current := p.openat(dir, file, {.NOFOLLOW, .NONBLOCK})
+		if current < 0 {return false}
+		defer p.close(current)
+		st: p.stat_t
+		if p.fstat(current, &st) != .OK ||
+		   st.st_dev != old.st_dev ||
+		   st.st_ino != old.st_ino ||
+		   st.st_mode != old.st_mode ||
+		   st.st_size != old.st_size {return false}
+		buf := make([]byte, len(original) + 1)
+		return(
+			p.read(current, raw_data(buf), c.size_t(len(buf))) == c.ssize_t(len(original)) &&
+			string(buf[:len(original)]) == original \
+		)
+	}
+	if body == "" {
+		if !exists || !unchanged(parent, file, st, data) {return "conflict"}
+		if p.unlinkat(parent, file, {}) != .OK {return "error"}
+		return "removed"
 	}
 	tmp := cs(cat(".pai-", dec(int(p.getpid()))))
 	out := p.openat(parent, tmp, {.WRONLY, .CREAT, .EXCL}, p.mode_t{.IRUSR, .IWUSR})
 	if out < 0 {return "error"}
 	defer p.unlinkat(parent, tmp, {})
 	n := p.write(out, raw_data(body), c.size_t(len(body)))
-	if p.close(out) != .OK || n != c.ssize_t(len(body)) {return "error"}
+	ok := n == c.ssize_t(len(body)) && p.fsync(out) == .OK
+	if p.close(out) != .OK || !ok {return "error"}
 	if exists {
+		if !unchanged(parent, file, st, data) {return "conflict"}
 		if p.renameat(parent, tmp, parent, file) != .OK {return "error"}
-		return "updated"
+		return "removed" if remove else "updated"
 	}
 	if p.linkat(parent, tmp, parent, file, {}) != .OK {return "error"}
 	return "installed"
 }
 
-skill_dir :: proc(t: Skill_Target) -> string {
-	base := cat(env("HOME"), "/", t.base)
-	if t.override != "" && env(t.override) != "" {base = env(t.override)}
-	return cat(base, "/", t.path, "/pai")
+integration_base :: proc(t: Skill_Target) -> string {
+	if t.override != "" && env(t.override) != "" {return env(t.override)}
+	return cat(env("HOME"), "/", t.base)
 }
 
-skill_status :: proc(dir: string) -> string {
-	switch status := skill_file(dir, false, true); status {
+bridge_path :: proc(t: Skill_Target) -> string {
+	base := integration_base(t)
+	switch t.name {
+	case "codex", "fx":
+		return cat(base, "/hooks.json")
+	case "claude":
+		return cat(base, "/settings.json")
+	case "grok", "copilot":
+		return cat(base, "/hooks/pai.json")
+	case "agy":
+		return cat(base, "/config/hooks.json")
+	case "pi":
+		return cat(base, "/extensions/pai.ts")
+	}
+	return ""
+}
+
+detected :: proc(t: Skill_Target, dirs: []string) -> bool {
+	if t.name == "shared" {return false}
+	if t.name == "agy" && executable("antigravity", dirs) != "" {return true}
+	return executable("kiro-cli" if t.name == "kiro" else t.name, dirs) != ""
+}
+
+inspect_file :: proc(path: string, bridge := "") -> string {
+	switch status := install_file(path, false, true, bridge); status {
 	case "would_install":
 		return "absent"
 	case "would_update":
@@ -126,59 +190,98 @@ skill_status :: proc(dir: string) -> string {
 	}
 }
 
+conflict :: proc(s: string) -> bool {return s == "error" || s == "invalid_path" || s == "conflict"}
+
 skill_cli :: proc(args: []string) {
-	if len(args) < 2 || args[1] != "skill" {die("expected install skill or uninstall skill")}
 	if !strings.has_prefix(env("HOME"), "/") {die("set an absolute HOME")}
 	remove := args[0] == "uninstall"
-	dry, list := false, false
+	dry, list, all, only_skill := false, false, false, false
 	names: [dynamic]string
-	for arg in args[2:] {
+	dirs := strings.split(env("PATH"), ":")
+	for arg, i in args[1:] {
 		switch arg {
+		case "skill", "integrations":
+			if i != 0 {die("put skill or integrations before the target names")}
+			only_skill = arg == "skill"
 		case "--json":
 			machine = true
 		case "--dry-run":
 			dry = true
 		case "--list":
 			list = true
+		case "--all":
+			all = true
 		case:
 			append(&names, arg)
 		}
 	}
-	if list && len(names) != 0 {die("--list takes no targets")}
-	if len(names) == 0 && !list {
+	if (list || all) && len(names) > 0 || (list && all) {die("choose targets, --list or --all")}
+	if !list && !all && len(names) == 0 {
 		if machine ||
 		   !p.isatty(0) ||
-		   !p.isatty(1) {die("specify targets, see pai install skill --list")}
-		fmt.println("Pai skill ·", args[0], "· shared affects all readers of ~/.agents/skills")
+		   !p.isatty(1) {die("specify targets or --all, see pai install --list")}
+		fmt.println(
+			"Pai",
+			args[0],
+			"·",
+			"skill" if only_skill else "skill + available lifecycle observers",
+		)
+		fmt.println(
+			"Shared affects every reader of ~/.agents/skills. Native trust settings still apply.",
+		)
 		for t, i in skill_targets {
-			dir := skill_dir(t)
-			fmt.printf("  %d  %-10s %-10s %s\n", i + 1, t.name, skill_status(dir), dir)
+			skill := cat(integration_base(t), "/", t.path, "/pai/SKILL.md")
+			path := bridge_path(t)
+			bridge := "-" if only_skill || path == "" else inspect_file(path, t.name)
+			fmt.printf(
+				"  %2d  %-10s %-10s  skill %-10s  observer %s\n",
+				i + 1,
+				t.name,
+				"detected" if detected(t, dirs) else "",
+				inspect_file(skill),
+				bridge,
+			)
 		}
-		fmt.print("Choose names or numbers separated by spaces (Enter cancels) > ")
+		fmt.print("Names or numbers separated by spaces, --all, or Enter to cancel > ")
 		buf: [256]byte
 		n := p.read(0, &buf[0], len(buf))
 		if n <= 0 {return}
 		if buf[n - 1] != '\n' {die("selection too long")}
 		for name in strings.fields(string(buf[:n])) {append(&names, name)}
 		if len(names) == 0 {return}
+		if len(names) == 1 && names[0] == "--all" {all = true; clear(&names)}
 	}
 	selected: [len(skill_targets)]bool
 	for name in names {
 		found := false
-		for t, i in skill_targets {
-			if t.name == name || dec(i + 1) == name {selected[i] = true; found = true; break}
-		}
-		if !found {die(cat("unknown skill target ", name, ", see pai install skill --list"))}
+		for t, i in skill_targets {if t.name == name || dec(i + 1) == name {selected[i] = true; found = true; break}}
+		if !found {die(cat("unknown target ", name, ", see pai install --list"))}
 	}
+	if !list &&
+	   env("PAI_SESSION") != "" &&
+	   !dry {die("installation is operator only", 1, .permission_denied)}
 	rows := make(Arr)
 	failed := false
 	for t, i in skill_targets {
-		if !selected[i] && !list {continue}
-		dir := skill_dir(t)
-		status := skill_status(dir) if list else skill_file(dir, remove, dry)
+		available := detected(t, dirs)
 		if !list &&
-		   (status == "conflict" || status == "error" || status == "invalid_path") {failed = true}
-		path := cat(dir, "/SKILL.md")
+		   !selected[i] &&
+		   !(all && t.name != "shared" && (remove || available)) {continue}
+		path := cat(integration_base(t), "/", t.path, "/pai/SKILL.md")
+		bridge := bridge_path(t)
+		status := inspect_file(path) if list else install_file(path, remove, true)
+		hook := "skill_only" if only_skill else "unsupported"
+		if !only_skill && bridge != "" {
+			hook =
+				inspect_file(bridge, t.name) if list else install_file(bridge, remove, true, t.name)
+		}
+		if !list && !dry && (remove || (!conflict(status) && !conflict(hook))) {
+			status = install_file(path, remove, false)
+			if !only_skill &&
+			   bridge != "" &&
+			   (remove || !conflict(status)) {hook = install_file(bridge, remove, false, t.name)}
+		}
+		if !list && (conflict(status) || conflict(hook)) {failed = true}
 		append(
 			&rows,
 			Obj {
@@ -186,17 +289,35 @@ skill_cli :: proc(args: []string) {
 				"path" = path,
 				"status" = status,
 				"shared" = t.name == "shared",
+				"detected" = available,
+				"bridge_status" = hook,
+				"bridge_path" = bridge,
 			},
 		)
-		if !machine {fmt.printf("%-10s %-15s %s\n", t.name, status, path)}
+		if !machine {
+			fmt.printf(
+				"%-10s %-10s skill %-15s %s\n",
+				t.name,
+				"detected" if available else "",
+				status,
+				path,
+			)
+			if !only_skill {fmt.printf("%-22s hook  %-15s %s\n", "", hook, bridge)}
+		}
 	}
-	reply := Obj {
+	if !machine &&
+	   len(rows) ==
+		   0 {fmt.println("No supported harness executables detected on PATH. See pai install --list.")}
+	if !machine &&
+	   !only_skill &&
+	   !remove {fmt.println("Observers need pai on PATH. Restart the harness and review its native trust prompts.")}
+	result := Obj {
 		"schema_version" = i64(1),
 		"skill"          = "pai",
 		"targets"        = rows,
 		"dry_run"        = dry || list,
 	}
-	if failed {reply["error"] = problem(.skill_conflict, "inspect each target, refusing unsafe or modified paths")}
-	if machine {fmt.println(encode(reply))}
+	if failed {result["error"] = problem(.skill_conflict, "inspect each target, refusing unsafe or modified paths")}
+	if machine {fmt.println(encode(result))}
 	if failed {os.exit(1)}
 }
