@@ -1084,6 +1084,38 @@ def large_observations():
     print("observer sizes at 64 KiB, 1 MiB and 4 MiB, metadata isolation and over-limit drop passed")
 
 
+def agy_observations(config):
+    # AGY runs hooks from the directory containing hooks.json.
+    local = project / ".agents"
+    local.mkdir()
+    workspace = str(project.resolve())
+    def ingest(directory, ident, roots, event="SessionStart", harness="agy"):
+        body = dict(cwd=workspace, conversationId=ident, hookEventName=event,
+                    workspacePaths=roots, session_id=ident, hook_event_name=event)
+        r = subprocess.run([pai, "hook", "ingest", harness, event], cwd=directory, env=env,
+                           input=json.dumps(body), text=True, capture_output=True, timeout=6)
+        assert not r.returncode and not r.stdout and not r.stderr
+
+    count = len(call("ls", "--external")["external"])
+    ingest(local, "real", [workspace])
+    observed = call("ls", "--external")["external"]
+    assert len(observed) == count + 1
+    ingest(config, "real", [workspace], "Stop")
+    ingest(local, "different", [str(root)])
+    ingest(config, "missing", [])
+    ingest(root, "unrelated", [workspace])
+    ingest(local, "other", [workspace], harness="claude")
+    local.rmdir()
+    local.symlink_to(root, target_is_directory=True)
+    ingest(root, "link", [workspace])
+    local.unlink()
+    final = call("ls", "--external")["external"]
+    assert {e["id"] for e in observed} == {e["id"] for e in final}
+    assert len([e for e in final if e["harness"] == "agy" and e["last_event"] == "native.stopped"]) == 1
+    assert not call("ls", "--external", cwd=config)["external"]
+    print("AGY project and user hook directories, workspace identity and isolation passed")
+
+
 def integrations():
     home = root / "integrations"
     home.mkdir()
@@ -1154,6 +1186,7 @@ def integrations():
         kill()
         assert call("ls", "--external")["external"] == external
         large_observations()
+        agy_observations(bridges["agy"].parent)
         # Preserve an unrelated edit made after installation.
         edited = json.loads(bridges["codex"].read_text())
         edited["extra"] = [42]

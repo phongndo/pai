@@ -39,6 +39,30 @@ native_event :: proc(harness, name: string) -> string {
 	return ""
 }
 
+// AGY 1.6 runs hooks in the directory containing hooks.json. Allow that
+// exception only when AGY also names the project as a workspace.
+agy_hook_dir :: proc(here: p.stat_t, reported: string, workspaces: []string) -> bool {
+	found := false
+	for path in workspaces {
+		if path == reported {found = true; break}
+	}
+	if !found {return false}
+	home := env("HOME")
+	matches :: proc(here: p.stat_t, path: string) -> bool {
+		dir: p.stat_t
+		return(
+			p.lstat(cs(path), &dir) == .OK &&
+			p.S_ISDIR(dir.st_mode) &&
+			here.st_dev == dir.st_dev &&
+			here.st_ino == dir.st_ino \
+		)
+	}
+	return(
+		matches(here, cat(reported, "/.agents")) ||
+		strings.has_prefix(home, "/") && matches(here, cat(home, "/.gemini/config")) \
+	)
+}
+
 // A lifecycle observer must not inject a prompt, block a tool or inherit
 // control of a native session. Fail open even when Pai isn't available.
 ignore_bridge_failure :: proc "c" (_: p.Signal) {p._exit(0)}
@@ -63,6 +87,7 @@ ingest :: proc(a: []string) {
 	input: struct {
 		cwd, session_id, hook_event_name:         string,
 		conversationId, sessionId, hookEventName: string,
+		workspacePaths:                           []string,
 	}
 	if json.unmarshal_string(string(buf[:]), &input, .JSON) != nil {return}
 	id, event_name := input.session_id, input.hook_event_name
@@ -85,8 +110,18 @@ ingest :: proc(a: []string) {
 	here, there: p.stat_t
 	if p.stat(".", &here) != .OK ||
 	   p.stat(cs(reported), &there) != .OK ||
-	   here.st_dev != there.st_dev ||
-	   here.st_ino != there.st_ino {return}
+	   !p.S_ISDIR(there.st_mode) {return}
+	if here.st_dev != there.st_dev || here.st_ino != there.st_ino {
+		if name != "agy" || !agy_hook_dir(here, reported, input.workspacePaths) {return}
+		// Only the short-lived ingest process changes directory. Use the
+		// same physical path a Pai client in the workspace would send.
+		if p.chdir(cs(reported)) != .OK ||
+		   p.stat(".", &here) != .OK ||
+		   here.st_dev != there.st_dev ||
+		   here.st_ino != there.st_ino {return}
+		cwd = os.getwd(context.allocator) or_else ""
+		if cwd == "" {return}
+	}
 	// The raw ID and the rest of the input never cross IPC.
 	token := fingerprint(encode([]string{cwd, name, id}))[:32]
 	call_daemon(
