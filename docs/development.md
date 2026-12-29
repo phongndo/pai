@@ -18,7 +18,8 @@ To try this checkout without a provider, run the following in `nix develop`.
 
 ```sh
 export PATH="$PWD/result/bin:$PATH"
-worker=$(pai new -- python3 "$PWD/tests/agent.py")
+uv sync --locked
+worker=$(pai new -- "$PWD/.venv/bin/python" "$PWD/tests/agent.py")
 turn=$(pai send "$worker" 'hello 派')
 pai wait "$turn" && pai read "$turn"
 pai stop "$worker" --close
@@ -83,6 +84,13 @@ session data between dispatches. Retry signatures use the original encoder.
 
 ## Development and validation
 
+The Nix shell provides Python and uv. Run `uv sync --locked` at the
+repository root to create `.venv` with the versions in `uv.lock`. With
+uv already installed you can also run the Python commands outside Nix.
+The scripts require Python 3.13 or newer. Zsh is needed for integration tests.
+Use `uv add --dev PACKAGE` to change development dependencies and commit
+`pyproject.toml` and `uv.lock` together.
+
 The Nix shell supplies `ols` for editors and `odinfmt` for formatting.
 CI runs `nix flake check` on each platform. Its format check runs
 `odinfmt` on a copy and reports the diff. Both build paths use the
@@ -94,24 +102,24 @@ dereferences, uninitialized variables and indentation, in addition to
 nix develop
 odin build src -out:pai
 odin test src
-python3 tests/test.py ./pai
+uv run --locked python tests/test.py ./pai
 odinfmt src -w
 nixfmt flake.nix nix/*.nix
 nix build
 nix flake check
-python3 tests/bench.py result/bin/pai --scale
-python3 tests/bench.py result/bin/pai --jsonl
-python3 tests/bench.py result/bin/pai --search
-python3 tests/bench.py result/bin/pai --memory
-python3 tests/bench.py result/bin/pai --unicode
-python3 tests/bench.py result/bin/pai --varied
-python3 tests/bench.py result/bin/pai --pressure
-python3 tests/bench.py result/bin/pai --pages
-python3 tests/bench.py result/bin/pai --history
-python3 tests/bench.py result/bin/pai --native
-python3 tests/observers.py result/bin/pai  # optional installed CLIs, no model prompts
+uv run --locked python tests/bench.py result/bin/pai --scale
+uv run --locked python tests/bench.py result/bin/pai --jsonl
+uv run --locked python tests/bench.py result/bin/pai --search
+uv run --locked python tests/bench.py result/bin/pai --memory
+uv run --locked python tests/bench.py result/bin/pai --unicode
+uv run --locked python tests/bench.py result/bin/pai --varied
+uv run --locked python tests/bench.py result/bin/pai --pressure
+uv run --locked python tests/bench.py result/bin/pai --pages
+uv run --locked python tests/bench.py result/bin/pai --history
+uv run --locked python tests/bench.py result/bin/pai --native
+uv run --locked python tests/observers.py result/bin/pai  # optional installed CLIs, no model prompts
 # Opt in to 10, 50 or 100 simultaneous mock workers (defaults to 100).
-for n in 10 50 100; do python3 tests/scale.py result/bin/pai "$n"; done
+for n in 10 50 100; do uv run --locked python tests/scale.py result/bin/pai "$n"; done
 ```
 
 The scale test opens workers from one ordered JSONL stream. It times
@@ -121,8 +129,10 @@ After restart it checks every receipt and replays the completion feed through
 the final `children.settled` event.
 
 A direct Odin build uses system SQLite 3.38+ with development files.
-The integration tests use Python 3, jsonschema and Zsh from the development shell. The Linux
-package builds a smaller static archive from the pinned SQLite sources.
+The integration tests always validate JSON schemas. Sandboxed Nix tests
+use the interpreter and `jsonschema` pinned in `flake.lock` so the tests
+run without a network connection or a checkout-local environment.
+The Linux package builds a smaller static archive from the pinned SQLite sources.
 The test suite runs actual subprocesses and IPC, including
 a nested agent invoking Pai, overlapping clients, permission races, lost sessions,
 a forced daemon crash and an explicit reload. No provider or network is required

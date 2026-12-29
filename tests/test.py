@@ -13,28 +13,23 @@ import sys
 import tempfile
 import time
 
+from jsonschema import Draft202012Validator
+
 pai = str(Path(sys.argv[1]).resolve())
 agent = str(Path(__file__).with_name("agent.py").resolve())
 
 
 schema = json.loads(subprocess.check_output([pai, "--schema"]))
-validator = None
-try:
-    from jsonschema import Draft202012Validator
-except ImportError:
-    if os.environ.get("PAI_VALIDATE_SCHEMA"):
-        raise
-else:
-    Draft202012Validator.check_schema(schema)
-    validator = Draft202012Validator(schema)
-    for invalid in ({"version": "x"}, {"schema_version": 1}, {"schema_version": 1, "error": "bad"},
-                    {"schema_version": 1, "sessions": [{"id": "missing status"}]},
-                    {"schema_version": 1, "events": [{"seq": 1}]},
-                    {"schema_version": 1, "status": "accepted"},
-                    {"schema_version": 1, "status": "done", "ref": "bad"},
-                    {"schema_version": 2, "status": "accepted", "ref": "s:1"}):
-        assert not validator.is_valid(invalid)
-    print("JSON Schema v1 validation enabled")
+Draft202012Validator.check_schema(schema)
+validator = Draft202012Validator(schema)
+for invalid in ({"version": "x"}, {"schema_version": 1}, {"schema_version": 1, "error": "bad"},
+                {"schema_version": 1, "sessions": [{"id": "missing status"}]},
+                {"schema_version": 1, "events": [{"seq": 1}]},
+                {"schema_version": 1, "status": "accepted"},
+                {"schema_version": 1, "status": "done", "ref": "bad"},
+                {"schema_version": 2, "status": "accepted", "ref": "s:1"}):
+    assert not validator.is_valid(invalid)
+print("JSON Schema v1 validation enabled")
 
 
 def call(*args, code=0, cwd=None, sender="", stdin=None):
@@ -43,8 +38,7 @@ def call(*args, code=0, cwd=None, sender="", stdin=None):
     assert p.returncode == code, (args[:2], p.returncode, p.stdout[:500], p.stderr[:500])
     response = json.loads(p.stdout)
     assert response["schema_version"] == 1, args[:2]
-    if validator:
-        validator.validate(response)
+    validator.validate(response)
     if code not in (0, 6):
         err = response["error"]
         assert err["code"] and err["message"] and type(err["retryable"]) is bool
@@ -1851,21 +1845,21 @@ def automation():
     for argv in (("ls","--children","--siblings"),("wait","--children","--project"),("wait","abc","--commands","--result")):
         call(*argv, code=2)
     assert not (state / "daemon.lock").exists()
-    if validator:
-        for schema_doc in (commands, replies):
-            Draft202012Validator.check_schema(schema_doc)
-        requests = Draft202012Validator(commands)
-        responses = Draft202012Validator(replies)
-        for bad in conflicts:
-            assert not requests.is_valid(bad), bad
-        for bad in (dict(cmd="hook"), dict(cmd="read", id="x", limit=21),
-                    dict(cmd="send", id="x"), dict(cmd="send", id="x", message="x", compact=True),
-                    dict(cmd="ls", sender="x"), dict(cmd="read", project=True)):
-            assert not requests.is_valid(bad), bad
+    for schema_doc in (commands, replies):
+        Draft202012Validator.check_schema(schema_doc)
+    requests = Draft202012Validator(commands)
+    responses = Draft202012Validator(replies)
+    for bad in conflicts:
+        assert not requests.is_valid(bad), bad
+    for bad in (dict(cmd="hook"), dict(cmd="read", id="x", limit=21),
+                dict(cmd="send", id="x"), dict(cmd="send", id="x", message="x", compact=True),
+                dict(cmd="ls", sender="x"), dict(cmd="read", project=True)):
+        assert not requests.is_valid(bad), bad
+
     def batch(rows, *, sender="", tail=b""):
         wire = bytearray()
         for row, code in rows:
-            if validator and isinstance(row, dict) and code != 2:
+            if isinstance(row, dict) and code != 2:
                 requests.validate(row)
             wire.extend((row if isinstance(row, bytes) else json.dumps(row).encode()) + b"\n")
         proc = subprocess.run([pai, "--jsonl"], cwd=project, env={**env,"PAI_SESSION":sender},
@@ -1876,9 +1870,8 @@ def automation():
             assert out.pop()["exit_code"] == 2
         assert len(out) == len(rows)
         for record, (row, code) in zip(out, rows):
-            if validator:
-                responses.validate(record)
-                validator.validate(record["response"])
+            responses.validate(record)
+            validator.validate(record["response"])
             assert record["exit_code"] == code, (str(row)[:150], str(record)[:300])
             if isinstance(row, dict) and isinstance(row.get("tag",""),str):
                 assert row.get("tag","") == record["tag"]

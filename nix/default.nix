@@ -68,17 +68,19 @@ in
         }
         ''
           export HOME=$TMPDIR
-          PAI_VALIDATE_SCHEMA=1 python3 ${../tests}/test.py ${package pkgs}/bin/pai
+          python3 ${../tests}/test.py ${package pkgs}/bin/pai
           touch $out
         '';
   });
   devShells = each (pkgs: {
     default = pkgs.mkShell {
+      UV_PYTHON = "${pkgs.python3}/bin/python3";
       packages = with pkgs; [
         odin
         ols
         sqlite
-        (testPython pkgs)
+        python3
+        uv
         zsh
         nixfmt
       ];

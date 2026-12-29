@@ -107,11 +107,11 @@ tests reload when advertised. Native history may remain. The examples using `--p
 send up to two potentially billable prompts per harness and verify the answer.
 
 ```sh
-python3 tests/live.py --installed result/bin/pai
-python3 tests/live.py --driver native --prompt result/bin/pai codex claude pi
-python3 tests/live.py result/bin/pai claude agy fx pi
-python3 tests/live.py --prompt result/bin/pai claude agy fx pi
-python3 tests/live.py --prompt --model gemini-4-neon --effort high result/bin/pai agy
+uv run --locked python tests/live.py --installed result/bin/pai
+uv run --locked python tests/live.py --driver native --prompt result/bin/pai codex claude pi
+uv run --locked python tests/live.py result/bin/pai claude agy fx pi
+uv run --locked python tests/live.py --prompt result/bin/pai claude agy fx pi
+uv run --locked python tests/live.py --prompt --model gemini-4-neon --effort high result/bin/pai agy
 ```
 
 Antigravity 1.6.4 confirmed `gemini-4-neon` with `high` effort and advertised
