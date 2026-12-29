@@ -29,10 +29,7 @@ shell_request :: proc(c: ^Client) {
 		return
 	}
 	if len(body) < size {return}
-	defer {
-		delete(c.input)
-		c.input = nil
-	}
+	defer discard_input(&c.io)
 	if !utf8.valid_string(body) || strings.count(body, "\x00") > 144 {
 		fail(c, "invalid shell arguments", 2)
 		return
@@ -63,13 +60,16 @@ shell_request :: proc(c: ^Client) {
 // A final NUL, status and stream distinguish success from a truncated
 // response, even for multiline or empty output. Never replay a lost send.
 shell_reply :: proc(c: ^Client, data: Obj, code: int) {
-	stream := byte('o')
 	if c.shell.json {
 		write_line(&c.io, encode(data))
 	} else {
 		msg := render(c.shell.cmd, data, code)
 		append(&c.output, ..transmute([]byte)msg)
-		if code != 0 {stream = 'e'}
 	}
-	append(&c.output, 0, byte('0' + code), stream)
+	shell_trailer(c, byte('0' + code))
+}
+
+shell_trailer :: proc(c: ^Client, code: byte) {
+	stream := byte('o') if c.shell.json || code == '0' else byte('e')
+	append(&c.output, 0, code, stream)
 }

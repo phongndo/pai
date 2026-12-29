@@ -91,7 +91,7 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 		rows: [dynamic]Row
 		if r.turn != "" {
 			rows = query(
-				`select id||':'||turn ref,sender,status,reason,failure,pruned,kind,prompt,result
+				`select id||':'||turn ref,sender,status,reason,failure,pruned,kind,prompt
 				from turns where id=? and turn=?`,
 				r.id,
 				r.turn,
@@ -127,7 +127,11 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 		delete_key(&o, "commands")
 		delete_key(&o, "protocol")
 		o["turns"] = turns
-		reply(c, o)
+		if r.turn == "" {
+			reply(c, o)
+		} else {
+			reply_result(c, o, num(r.turn), 0, obj(turns[0]))
+		}
 	}
 }
 
@@ -177,9 +181,13 @@ wake :: proc(c: ^Client, immediate := false) {
 				if state.result &&
 				   t["pruned"] != "" {fail(c, "turn body pruned", 3, .history_pruned); return}
 				delete_key(&t, "pruned")
-				if state.result {t["result"] = one("select result from turns where id=? and turn=?", id, turn)["result"]}
 				t["ref"] = ref
-				reply(c, public_row(t), 0 if status == "done" else 5)
+				code := 0 if status == "done" else 5
+				if state.result {
+					reply_result(c, public_row(t), num(turn), code)
+				} else {
+					reply(c, public_row(t), code)
+				}
 				return
 			}
 			// An earlier permission on this mailbox can block the requested turn.

@@ -328,6 +328,10 @@ parse :: proc(
 	return r, "", true
 }
 
+turn_header :: proc(out: ^strings.Builder, turn: Obj) {
+	fmt.sbprintln(out, str(turn["ref"]), str(turn["status"]), str(turn["reason"]))
+}
+
 render :: proc(cmd: string, data: Obj, code: int) -> string {
 	out: strings.Builder
 	if code != 0 {
@@ -396,7 +400,7 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 		if "turns" in data {
 			for t in arr(data["turns"]) {
 				v := obj(t)
-				fmt.sbprintln(&out, str(v["ref"]), str(v["status"]), str(v["reason"]))
+				turn_header(&out, v)
 				fmt.sbprintln(&out, str(v["result"]))
 			}
 		} else {fmt.sbprintln(&out, encode(data))}

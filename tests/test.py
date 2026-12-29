@@ -482,7 +482,7 @@ def migration():
             insert into turns values(1,'old','','saved','done','original','end_turn');
             insert into receipts values('old','','receipt',1);
             insert into events values(1,'old',1,'tool_call','legacy output',1);
-            insert into turns values(2,'old','','possibly sent','running','','');
+            insert into turns values(2,'old','','possibly sent','running',NULL,'');
         """)
         db.execute("insert into sessions values('old',?,'','','[]','native',1,'[]','idle','')",
                    (str(project.resolve()),))
@@ -490,6 +490,7 @@ def migration():
     assert call("send", "old", "--key", "receipt", "saved")["ref"] == "old:1"
     assert call("read", "old:1", "--events")["events"][0]["detail"] == "legacy output"
     assert wait("old:2", 5)["error"]["code"] == "delivery_uncertain"
+    assert read("old:2")["result"] == ""
     assert not call("read", "old", "--capabilities")["live"]
     kill()
     assert len(call("read", "old:2", "--events")["events"]) == 1
@@ -1091,6 +1092,58 @@ def run():
     print("event batches, graceful release, escalation and daemon shutdown passed")
 
 
+def result_streams():
+    def stream(*args):
+        sock = socket.socket(socket.AF_UNIX)
+        sock.settimeout(5)
+        here = Path.cwd()
+        try:
+            os.chdir(state)
+            sock.connect("pai.sock")
+        finally:
+            os.chdir(here)
+        body = "\0".join((str(project.resolve()), "", *args)).encode()
+        sock.sendall(f"P5 {len(body)}\n".encode() + body)
+        return sock
+
+    def finish(sock):
+        with sock.makefile("rb") as f:
+            return f.read()
+
+    sid = new()
+    good = send(sid, "unicode-result")
+    failed = send(sid, "partial-result")
+    expected = "".join("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192 for i in range(6))
+    assert wait(failed, 5)["status"] == "incomplete"
+    assert read(good)["result"] == expected
+    assert call("wait", failed, "--result", code=5)["result"] == expected
+    call("stop", sid, "--close")
+    with stream("--json", "read", good) as pending:
+        assert pending.recv(1) == b"{"
+        # This bounded deletion must be atomic even when the older of
+        # the two target rows is still backing a partially sent reply.
+        assert call("stop", sid, "--prune", "0", code=1)["error"]["code"] == "session_busy"
+        assert not read(failed)["pruned"]
+        with stream("wait", good, "--result") as plain:
+            assert finish(plain) == expected.encode() + b"\n\x000o"
+        with stream("read", good) as plain:
+            assert finish(plain) == f"{good} done end_turn\n{expected}\n".encode() + b"\x000o"
+        with stream("wait", failed, "--result") as error:
+            body = finish(error)
+            assert body.endswith(b"\n\x005e") and json.loads(body[:-3])["result"] == expected
+        with stream("--json", "wait", failed, "--result") as error:
+            body = finish(error)
+            assert body.endswith(b"\n\x005o") and json.loads(body[:-3])["result"] == expected
+        body = b"{" + finish(pending)
+        assert body.endswith(b"\n\x000o") and json.loads(body[:-3])["turns"][0]["result"] == expected
+    with stream("read", failed) as abandoned:
+        assert abandoned.recv(1)
+    assert call("read", good, cwd=root, code=3)["error"]["code"] == "session_not_found"
+    assert call("stop", sid, "--prune", "0")["count"] == 2
+    assert call("wait", good, "--result", code=3)["error"]["code"] == "history_pruned"
+    print("streamed UTF-8 results, partial writes, client loss and atomic prune passed")
+
+
 def resources():
     state.mkdir(mode=0o700)
     config = state / "limits.json"
@@ -1637,6 +1690,10 @@ with tempfile.TemporaryDirectory() as tmp:
         state = root / "state"
         env["PAI_HOME"] = str(state)
         resources()
+        kill()
+        state = root / "stream"
+        env["PAI_HOME"] = str(state)
+        result_streams()
         kill()
         state = root / "regular"
         env["PAI_HOME"] = str(state)

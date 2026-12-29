@@ -21,6 +21,10 @@ foreign sqlite {
 	sqlite3_column_name :: proc(stmt: rawptr, i: c.int) -> cstring ---
 	sqlite3_column_text :: proc(stmt: rawptr, i: c.int) -> cstring ---
 	sqlite3_column_bytes :: proc(stmt: rawptr, i: c.int) -> c.int ---
+	sqlite3_blob_open :: proc(db: rawptr, schema, table, column: cstring, row: i64, write: c.int, blob: ^rawptr) -> c.int ---
+	sqlite3_blob_bytes :: proc(blob: rawptr) -> c.int ---
+	sqlite3_blob_read :: proc(blob, dst: rawptr, n, offset: c.int) -> c.int ---
+	sqlite3_blob_close :: proc(blob: rawptr) -> c.int ---
 	sqlite3_reset :: proc(stmt: rawptr) -> c.int ---
 	sqlite3_clear_bindings :: proc(stmt: rawptr) -> c.int ---
 	sqlite3_exec :: proc(db: rawptr, sql: cstring, callback, data, error: rawptr) -> c.int ---
@@ -93,6 +97,7 @@ open_store :: proc() {
 			`
 		pragma journal_mode=WAL;
 		pragma synchronous=FULL;
+		pragma cache_size=-512;
 		begin immediate;
 		create table if not exists sessions(
 			id text primary key, cwd text, parent text, program text, argv text,
@@ -286,6 +291,27 @@ event :: proc(id, turn, kind: string, detail := "", data := "") {
 
 session :: proc(id, cwd: string) -> Row {
 	return one("select * from sessions where id=? and cwd=?", id, cwd)
+}
+
+// Read at most the supplied window. Never hold a SQLite transaction or
+// page across poll. A changed length or invalid range ends only this read.
+result_window :: proc(turn, offset: int, buf: []byte) -> (text: string, size: int, ok: bool) {
+	blob: rawptr
+	rc := sqlite3_blob_open(db, "main", "turns", "result", i64(turn), 0, &blob)
+	if rc != 0 {
+		// Legacy rows may have NULL results. Preserve the empty projection.
+		if rc != 1 || offset != 0 {return "", 0, false}
+		empty := one("select 1 from turns where turn=? and result is null", dec(turn)) != nil
+		return "", 0, empty
+	}
+	defer check_db(sqlite3_blob_close(blob))
+	size = int(sqlite3_blob_bytes(blob))
+	if offset < 0 || offset > size {return "", 0, false}
+	n := min(size - offset, len(buf))
+	if n > 0 && sqlite3_blob_read(blob, raw_data(buf), c.int(n), c.int(offset)) != 0 {
+		return "", 0, false
+	}
+	return string(buf[:n]), size, true
 }
 
 get_turn :: proc(id, turn: string) -> Row {

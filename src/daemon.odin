@@ -25,6 +25,7 @@ Stream :: struct {
 	fd, writer:       p.FD,
 	slot, write_slot: int,
 	input, output:    [dynamic]byte,
+	input_arena:      ^virtual.Arena,
 	sent:             int,
 }
 Reading :: struct {
@@ -50,6 +51,7 @@ Observing :: struct {
 }
 Writing :: struct {
 	deadline: int,
+	pending:  union {Result_Cursor},
 }
 Client :: struct {
 	using io: Stream,
@@ -260,7 +262,7 @@ release_wait :: proc(c: ^Client) {
 drop :: proc(peer: Peer) {
 	io := stream(peer)
 	if io.fd >= 0 {p.close(io.fd)}
-	delete(io.input)
+	discard_input(io)
 	delete(io.output)
 	switch x in peer {
 	case ^Agent:
@@ -289,6 +291,7 @@ write_line :: proc(io: ^Stream, msg: string) {
 // cancellation) keep allocator addresses stable.
 large_buffer :: proc(buf: ^[dynamic]byte, n: int) -> ^virtual.Arena {
 	arena := new(virtual.Arena, heap)
+	arena.flags = {.Single_Thread}
 	old := buf^
 	buf^ = make([dynamic]byte, 0, n, virtual.arena_allocator(arena))
 	append(buf, ..old[:])
@@ -297,6 +300,13 @@ large_buffer :: proc(buf: ^[dynamic]byte, n: int) -> ^virtual.Arena {
 }
 release_large :: proc(arena: ^virtual.Arena) {
 	if arena != nil {virtual.arena_destroy(arena); free(arena, heap)}
+}
+
+discard_input :: proc(io: ^Stream) {
+	delete(io.input)
+	release_large(io.input_arena)
+	io.input_arena = nil
+	io.input = make([dynamic]byte, 0, 0, heap)
 }
 append_answer :: proc(w: ^Running, data: []byte) {
 	if w.large == nil && len(w.answer) + len(data) >= 128 * 1024 {
@@ -331,8 +341,12 @@ reply :: proc(c: ^Client, payload: Obj, code := 0) {
 		c.output = builder.buf
 		append(&c.output, '\n')
 	}
+	begin_write(c)
+}
+
+begin_write :: proc(c: ^Client) {
 	release_wait(c)
-	c.state = Writing{ms() + 10000}
+	c.state = Writing{deadline = ms() + 10000}
 }
 
 fail :: proc(c: ^Client, msg: string, code := 1, fault := Fault.invalid_request) {
@@ -437,8 +451,16 @@ flush :: proc(peer: Peer, io: ^Stream) {
 	if io.sent == len(io.output) {
 		io.sent = 0
 		clear(&io.output)
+		if c, ok := peer.(^Client); ok {
+			w := &c.state.(Writing)
+			if cursor, more := w.pending.(Result_Cursor); more {
+				continue_result(c, cursor)
+				return
+			}
+			c.state = nil
+			return
+		}
 		if cap(io.output) > 16384 {delete(io.output); io.output = make([dynamic]byte, 0, 0, heap)}
-		if c, ok := peer.(^Client); ok {c.state = nil}
 	}
 }
 
@@ -473,6 +495,11 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 		return
 	}
 	start := len(io.input)
+	// Growing a multi-frame buffer through malloc can pin every previous
+	// size class after a burst. Reserve address space only as needed.
+	if io.input_arena == nil && start + int(n) > len(buf) {
+		io.input_arena = large_buffer(&io.input, MAX_FRAME + len(buf))
+	}
 	append(&io.input, ..buf[:n])
 	if c, client := peer.(^Client); client && io.input[0] == 'P' {
 		shell_request(c)
@@ -501,8 +528,7 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 				r.cmd = r.cmd[len(WIRE):]
 				handle(x, r)
 			}
-			delete(io.input)
-			io.input = nil
+			discard_input(io)
 			return
 		case ^Agent:
 			if len(line) == 0 {continue}
@@ -522,8 +548,7 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 	}
 	if len(io.input) > MAX_FRAME {disconnect(peer, "oversized frame")}
 	if len(io.input) == 0 && cap(io.input) > 16384 {
-		delete(io.input)
-		io.input = make([dynamic]byte, 0, 0, heap)
+		discard_input(io)
 	}
 }
 
@@ -551,8 +576,8 @@ serve :: proc() {
 	assert(err == .None)
 	// Keep a small scratch block across polls. Return burst allocations
 	// directly to the OS instead of filling the process heap's free lists.
-	scratch: virtual.Arena
-	if virtual.arena_init_growing(&scratch, 256 * 1024) != nil {return}
+	scratch := virtual.Arena{flags = {.Single_Thread}}
+	if virtual.arena_init_growing(&scratch, 128 * 1024) != nil {return}
 	context.temp_allocator = virtual.arena_allocator(&scratch)
 	context.allocator = context.temp_allocator
 	// Use short relative socket names even when HOME is a long macOS temp path.

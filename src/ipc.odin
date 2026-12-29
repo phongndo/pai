@@ -48,8 +48,13 @@ dec :: proc(n: int) -> string {return fmt.tprint(n)}
 // for controls, delimiters, Unicode and invalid input. This also keeps
 // embedded newlines out of our line-oriented transports.
 write_json_text :: proc(w: io.Writer, value: any, _: ^json.Marshal_Options) -> json.Marshal_Error {
-	s := value.(string)
 	io.write_byte(w, '"') or_return
+	write_json_content(w, value.(string)) or_return
+	io.write_byte(w, '"') or_return
+	return nil
+}
+
+write_json_content :: proc(w: io.Writer, s: string) -> io.Error {
 	start := 0
 	for i := 0; i < len(s); {
 		if len(s) - i >= 16 {
@@ -67,7 +72,6 @@ write_json_text :: proc(w: io.Writer, value: any, _: ^json.Marshal_Options) -> j
 		start = i
 	}
 	if start < len(s) {io.write_string(w, s[start:]) or_return}
-	io.write_byte(w, '"') or_return
 	return nil
 }
 

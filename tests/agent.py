@@ -266,6 +266,12 @@ for line in sys.stdin:
             finish(model + "/" + effort)
         elif text == "wrong-id":
             emit(id=rid + 1, result={"stopReason": "end_turn"})
+        elif text in ("unicode-result", "partial-result"):
+            # Vary byte offsets across block boundaries, including JSON
+            # escapes that expand when Pai serializes the response.
+            for i in range(6):
+                chunk("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192)
+            finish(reason="end_turn" if text == "unicode-result" else "max_tokens")
         elif text.startswith("large:"):
             for i in range(6):
                 chunk((text + "/" + str(i)).ljust(131072, "x"))

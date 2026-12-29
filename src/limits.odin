@@ -171,6 +171,10 @@ prune :: proc(c: ^Client, r: Request) {
 	)
 	n := min(64, len(rows))
 	if n > 0 {
+		if streaming_any(rows[:n]) {
+			fail(c, "turn result still being read", 1, .session_busy)
+			return
+		}
 		query("begin")
 		event(r.id, "", "pruned", dec(n))
 		for row in rows[:n] {
