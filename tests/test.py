@@ -1147,6 +1147,37 @@ def result_streams():
     assert call("read", good, cwd=root, code=3)["error"]["code"] == "session_not_found"
     assert call("stop", sid, "--prune", "0")["count"] == 2
     assert call("wait", good, "--result", code=3)["error"]["code"] == "history_pruned"
+    # Short answers use the normal encoder. Require the cached stream
+    # to produce the exact same bytes, including collisions and legacy
+    # invalid UTF-8. Exercise both sides of every multibyte boundary.
+    sid = new()
+    ref = send(sid, "stored")
+    wait(ref)
+    call("stop", sid, "--close")
+
+    def encoded_result(data):
+        with sqlite3.connect(state / "pai.db") as db:
+            db.execute("update turns set result=cast(? as text) where turn=?", (data, ref.split(":")[1]))
+        db.close()
+        with stream("--json", "wait", ref, "--result") as sock:
+            response = finish(sock)
+        assert response.endswith(b"\n\x000o") and response.count(b"\n") == 1
+        wire = response[:-4].decode()
+        start = wire.index('"result"') + len('"result"')
+        field = wire[start:].lstrip(" :\t")
+        decoded, end = json.JSONDecoder().raw_decode(field)
+        assert json.loads(wire)["result"] == decoded
+        return field[1:end - 1]
+
+    sample = ("".join(chr(i) for i in range(256)) +
+              "e\u0301派🚀\u2028\u2029\u202e\u200d\ufffd\U0010ffff" +
+              "".join(chr(i * 127) for i in range(1, 300))).encode() + b"\xff\x80\xc0\xaf"
+    escaped = encoded_result(sample)
+    assert encoded_result(sample * 64) == escaped * 64
+    for ch in ("é", "派", "🚀"):
+        for before in range(len(ch.encode()) + 1):
+            prefix = b"x" * (28 * 1024 - before)
+            assert encoded_result(prefix + ch.encode() + b"!") == prefix.decode() + ch + "!"
     # A page can mix short, empty and clipped results. A new turn must
     # not replace an older snapshot or reorder the remaining rows.
     sid = new()

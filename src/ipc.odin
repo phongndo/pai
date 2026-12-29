@@ -54,7 +54,17 @@ write_json_text :: proc(w: io.Writer, value: any, _: ^json.Marshal_Options) -> j
 	return nil
 }
 
-write_json_content :: proc(w: io.Writer, s: string) -> io.Error {
+// Each slot holds one complete encoding, at most a UTF-16 surrogate
+// pair. Key comparisons make collisions harmless, including for U+0000.
+JSON_Escape :: struct {
+	key:   rune,
+	count: u8,
+	bytes: [12]byte,
+}
+
+JSON_Escapes :: [127]JSON_Escape
+
+write_json_content :: proc(w: io.Writer, s: string, cache: ^JSON_Escapes = nil) -> io.Error {
 	start := 0
 	for i := 0; i < len(s); {
 		if len(s) - i >= 16 {
@@ -68,9 +78,26 @@ write_json_content :: proc(w: io.Writer, s: string) -> io.Error {
 		}
 		b := s[i]
 		if b >= 32 && b < 127 && b != '"' && b != '\\' {i += 1; continue}
-		if i > start {io.write_string(w, s[start:i]) or_return}
 		r, width := utf8.decode_rune_in_string(s[i:])
-		json.write_json_escaped_rune(w, r) or_return
+		encoded: string
+		if cache != nil {
+			slot := &cache[int(r) % len(JSON_Escapes)]
+			if slot.count == 0 || slot.key != r {
+				enc := strings.builder_from_bytes(slot.bytes[:])
+				json.write_json_escaped_rune(strings.to_writer(&enc), r) or_return
+				slot.key, slot.count = r, u8(len(enc.buf))
+			}
+			// A multi-byte scalar is either copied unchanged or escaped
+			// into 6 or 12 bytes. Malformed input has width 1.
+			if width > 1 && int(slot.count) == width {i += width; continue}
+			encoded = string(slot.bytes[:slot.count])
+		}
+		if i > start {io.write_string(w, s[start:i]) or_return}
+		if cache != nil {
+			io.write_string(w, encoded) or_return
+		} else {
+			json.write_json_escaped_rune(w, r) or_return
+		}
 		i += width
 		start = i
 	}

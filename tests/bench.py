@@ -1,4 +1,4 @@
-"""Benchmark a local executable. Options: --scale, --shell, --memory, --pressure, --pages, --history, --native."""
+"""Benchmark a local executable. Options: --scale, --shell, --memory, --unicode, --pressure, --pages, --history, --native."""
 import json
 import os
 from pathlib import Path
@@ -152,24 +152,28 @@ def burst(driver=None):
     cli("stop", worker, "--close")
 
 
-def memory():
+def memory(unicode=False):
     from concurrent.futures import ThreadPoolExecutor
     from time import sleep
     workers = [agent] + [cli("new", "--", sys.executable, peer)["id"] for _ in range(7)]
-    refs = [raw("send", w, "large")["ref"] for w in workers]
+    prompt = "unicode-result" if unicode else "large"
+    expected = ("".join("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192 for i in range(6))
+                if unicode else "x" * (6 * 131072))
+    refs = [raw("send", w, prompt)["ref"] for w in workers]
     for ref in refs:
         raw("wait", ref)
 
     def fetch(ref):
-        assert len(raw("read", ref)["turns"][0]["result"]) == 6 * 131072
+        assert raw("read", ref)["turns"][0]["result"] == expected
 
     cpu = cpu_seconds()
     start = perf_counter_ns()
+    rounds, repeats = (2, 5) if unicode else (4, 25)
     with ThreadPoolExecutor(8) as pool:
-        for _ in range(4):
-            list(pool.map(fetch, refs * 25))
-            print("RSS after 200 more 768 KiB replies", rss(), "KiB")
-    print(f"800 reads in {(perf_counter_ns()-start)/1e9:.2f}s, daemon CPU {cpu_seconds()-cpu:.2f}s")
+        for _ in range(rounds):
+            list(pool.map(fetch, refs * repeats))
+            print(f"RSS after {len(refs)*repeats} more 768 KiB replies", rss(), "KiB")
+    print(f"{rounds*len(refs)*repeats} verified reads in {(perf_counter_ns()-start)/1e9:.2f}s, daemon CPU {cpu_seconds()-cpu:.2f}s")
     for worker in workers:
         cli("stop", worker, "--close")
     sleep(1)
@@ -350,8 +354,8 @@ with tempfile.TemporaryDirectory() as tmp:
         if "--history" in sys.argv[2:]:
             history()
             sys.exit(0)
-        if "--memory" in sys.argv[2:]:
-            memory()
+        if "--memory" in sys.argv[2:] or "--unicode" in sys.argv[2:]:
+            memory("--unicode" in sys.argv[2:])
             sys.exit(0)
         if "--shell" in sys.argv[2:]:
             ref = cli("send", agent, "ping")["ref"]

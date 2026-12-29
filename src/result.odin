@@ -203,7 +203,8 @@ queue_result :: proc(c: ^Client, cursor: Result_Cursor, text: string) {
 		builder := strings.Builder {
 			buf = c.output,
 		}
-		err := write_json_content(strings.to_writer(&builder), body)
+		cache: JSON_Escapes
+		err := write_json_content(strings.to_writer(&builder), body, &cache)
 		assert(err == nil)
 		c.output = builder.buf
 	}
