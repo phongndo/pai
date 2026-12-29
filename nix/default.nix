@@ -1,8 +1,8 @@
-{ nixpkgs, intel, ... }:
+{ nixpkgs, unstable, ... }:
 let
   each =
     f:
-    nixpkgs.lib.genAttrs
+    unstable.lib.genAttrs
       [
         "aarch64-darwin"
         "x86_64-darwin"
@@ -15,14 +15,14 @@ let
           if system == "x86_64-darwin" then
             # Keep the Intel SDK and LLVM from 26.05, but use the same
             # pinned Odin compiler and formatter on every architecture.
-            intel.legacyPackages.${system}.extend (
+            nixpkgs.legacyPackages.${system}.extend (
               final: prev: {
-                ols = prev.callPackage (nixpkgs + "/pkgs/by-name/ol/ols/package.nix") { inherit (final) odin; };
-                odin = prev.callPackage (nixpkgs + "/pkgs/by-name/od/odin/package.nix") { };
+                ols = prev.callPackage (unstable + "/pkgs/by-name/ol/ols/package.nix") { inherit (final) odin; };
+                odin = prev.callPackage (unstable + "/pkgs/by-name/od/odin/package.nix") { };
               }
             )
           else
-            nixpkgs.legacyPackages.${system}
+            unstable.legacyPackages.${system}
         )
       );
 
@@ -34,9 +34,9 @@ let
       ty
       (testPython pkgs)
     ];
-  pythonSrc = nixpkgs.lib.fileset.toSource {
+  pythonSrc = unstable.lib.fileset.toSource {
     root = ../.;
-    fileset = nixpkgs.lib.fileset.unions [
+    fileset = unstable.lib.fileset.unions [
       ../pyproject.toml
       ../uv.lock
       ../scripts
@@ -58,7 +58,7 @@ in
       default = package pkgs;
       pai = package pkgs;
     }
-    // nixpkgs.lib.optionalAttrs hasRelease { pai-bin = binary pkgs; }
+    // unstable.lib.optionalAttrs hasRelease { pai-bin = binary pkgs; }
   );
   checks = each (pkgs: {
     build = package pkgs;
