@@ -1,5 +1,5 @@
 """Build the same archive from the same executable on any CI host."""
-from pathlib import Path
+
 import gzip
 import hashlib
 import io
@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tarfile
+from pathlib import Path
 
 targets = {
     "aarch64-darwin": ("aarch64-apple-darwin", "darwin-arm64"),
@@ -69,13 +70,19 @@ def release():
 
     # One self-contained npm tarball. No postinstall scripts or additional downloads.
     manifest = {
-        "name": "@phongndo/pai", "version": version, "license": "MIT",
+        "name": "@phongndo/pai",
+        "version": version,
+        "license": "MIT",
         "description": "Dispatch and coordinate coding agents through native drivers and ACP",
-        "repository": "github:phongndo/pai", "bin": {"pai": "bin/pai.cjs"},
-        "os": ["darwin", "linux"], "cpu": ["x64", "arm64"],
+        "repository": "github:phongndo/pai",
+        "bin": {"pai": "bin/pai.cjs"},
+        "os": ["darwin", "linux"],
+        "cpu": ["x64", "arm64"],
     }
-    files = [("package/package.json", json.dumps(manifest, indent=2).encode(), 0o644),
-             ("package/bin/pai.cjs", Path("scripts/pai.cjs").read_bytes(), 0o755)]
+    files = [
+        ("package/package.json", json.dumps(manifest, indent=2).encode(), 0o644),
+        ("package/bin/pai.cjs", Path("scripts/pai.cjs").read_bytes(), 0o755),
+    ]
     for doc in ("LICENSE", "README.md"):
         files.append(("package/" + doc, Path(doc).read_bytes(), 0o644))
     for system, name in assets.items():

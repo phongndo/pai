@@ -1,10 +1,11 @@
 """Strict, deterministic ACP v1 and v2 peer. No provider or network access."""
+
 import json
 import os
-import sys
 import signal
-from pathlib import Path
+import sys
 import time
+from pathlib import Path
 
 mode = sys.argv[1] if len(sys.argv) > 1 else ""
 session = "native-" + os.environ["PAI_SESSION"]
@@ -24,12 +25,27 @@ model, effort = "small", "low"
 def options():
     levels = ["low", "high"] if model == "large" else ["low"]
     return [
-        dict(id="access", category="mode", type="select", currentValue="ask",
-             options=[{"value": "bypass"}]),
-        dict(id="engine", category="model", type="select", currentValue=model,
-             options=[{"group": "vendor", "options": [{"value": "small"}, {"value": "large"}]}]),
-        dict(id="reason", category="thought_level", type="select", currentValue=effort,
-             options=[dict(value=level) for level in levels])
+        {
+            "id": "access",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "ask",
+            "options": [{"value": "bypass"}],
+        },
+        {
+            "id": "engine",
+            "category": "model",
+            "type": "select",
+            "currentValue": model,
+            "options": [{"group": "vendor", "options": [{"value": "small"}, {"value": "large"}]}],
+        },
+        {
+            "id": "reason",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": effort,
+            "options": [{"value": level} for level in levels],
+        },
     ]
 
 
@@ -38,9 +54,7 @@ def emit(**fields):
 
 
 def update(kind, **fields):
-    emit(method="session/update", params={
-        "sessionId": session, "update": {"sessionUpdate": kind, **fields}
-    })
+    emit(method="session/update", params={"sessionId": session, "update": {"sessionUpdate": kind, **fields}})
 
 
 def chunk(text):
@@ -77,8 +91,14 @@ def v2():
         assert m["jsonrpc"] == "2.0"
         if op == "initialize":
             assert p["protocolVersion"] == 2 and p["capabilities"] == {} and p["info"]["name"] == "pai"
-            emit(id=rid, result={"protocolVersion": 2, "info": {"name": "test", "version": "1"},
-                                 "capabilities": {} if mode == "v2-none" else {"session": {}}})
+            emit(
+                id=rid,
+                result={
+                    "protocolVersion": 2,
+                    "info": {"name": "test", "version": "1"},
+                    "capabilities": {} if mode == "v2-none" else {"session": {}},
+                },
+            )
         elif op in ("session/new", "session/resume"):
             assert p["cwd"] == os.getcwd() and "replayFrom" not in p
             if op == "session/resume":
@@ -88,9 +108,23 @@ def v2():
             update("available_commands_update", availableCommands=[{"name": "stale", "type": "command"}])
             update("config_option_update", **config())
             if mode == "v2-usage":
-                update("usage_update", used=3, size=4096, cost={"amount":0.25, "currency":"USD", "_meta":{"secret":"PRIVATE"}})
-            snapshot = {} if mode == "v2-empty" else {**config(), "availableCommands": [
-                {"name": "echo", "type": "command"}, {"name": "future", "type": "other"}]}
+                update(
+                    "usage_update",
+                    used=3,
+                    size=4096,
+                    cost={"amount": 0.25, "currency": "USD", "_meta": {"secret": "PRIVATE"}},
+                )
+            snapshot = (
+                {}
+                if mode == "v2-empty"
+                else {
+                    **config(),
+                    "availableCommands": [
+                        {"name": "echo", "type": "command"},
+                        {"name": "future", "type": "other"},
+                    ],
+                }
+            )
             emit(id=rid, result={"sessionId": session, **snapshot})
         elif op == "session/set_config_option":
             assert p["type"] == "select" and p["sessionId"] == session
@@ -115,13 +149,20 @@ def v2():
                 continue
             if text != "ack-last":
                 emit(id=rid, result={"messageId": message})
-            update("user_message_chunk", messageId="wrong" if text == "mismatch" else message,
-                   content=part(text))
+            update(
+                "user_message_chunk", messageId="wrong" if text == "mismatch" else message, content=part(text)
+            )
             if text in ("permission", "withdraw"):
                 state("requires_action")
-                emit(id="ask", method="session/request_permission", params={
-                    "title": "Review", "sessionId": session,
-                    "options": [{"kind": "reject_once", "name": "No", "optionId": "no"}]})
+                emit(
+                    id="ask",
+                    method="session/request_permission",
+                    params={
+                        "title": "Review",
+                        "sessionId": session,
+                        "options": [{"kind": "reject_once", "name": "No", "optionId": "no"}],
+                    },
+                )
                 if text == "withdraw":
                     for key in (1, "ask", "ask"):
                         emit(method="$/cancel_request", params={"requestId": key})
@@ -143,13 +184,22 @@ def v2():
                 update("agent_message", messageId=f"a{rid}", content=[part("one")])
                 update("agent_thought_chunk", messageId=f"a{rid}", content=part("PRIVATE"))
                 update("agent_message_chunk", messageId=f"a{rid}", content=part(" "))
-                update("plan_update", planId="p", type="plan", entries=[
-                    {"status": "completed", "content": "PRIVATE"}, {"status": "in_progress"}])
-                update("tool_call_update", toolCallId="t1", status="completed",
-                       rawInput={"secret": "PRIVATE"}, title="Check file")
+                update(
+                    "plan_update",
+                    planId="p",
+                    type="plan",
+                    entries=[{"status": "completed", "content": "PRIVATE"}, {"status": "in_progress"}],
+                )
+                update(
+                    "tool_call_update",
+                    toolCallId="t1",
+                    status="completed",
+                    rawInput={"secret": "PRIVATE"},
+                    title="Check file",
+                )
                 state("idle", **({} if text == "no-reason" else {"stopReason": "end_turn"}))
                 if text == "ack-last":
-                    time.sleep(.03)
+                    time.sleep(0.03)
                     emit(id=rid, result={"messageId": message})
             busy = False
         elif op == "session/cancel":
@@ -180,9 +230,18 @@ for line in sys.stdin:
     assert m["jsonrpc"] == "2.0"
     op, params, rid = m.get("method"), m.get("params", {}), m.get("id")
     if op == "initialize":
-        assert params["clientCapabilities"] == {} and params["protocolVersion"] == 2 and params["capabilities"] == {}
-        emit(id=rid, result={"protocolVersion": 3 if mode == "wrong" else 1,
-                             "agentCapabilities": {"loadSession": mode != "fresh"}})
+        assert (
+            params["clientCapabilities"] == {}
+            and params["protocolVersion"] == 2
+            and params["capabilities"] == {}
+        )
+        emit(
+            id=rid,
+            result={
+                "protocolVersion": 3 if mode == "wrong" else 1,
+                "agentCapabilities": {"loadSession": mode != "fresh"},
+            },
+        )
     elif op in ("session/new", "session/load"):
         assert params["cwd"] == os.getcwd() and params["mcpServers"] == []
         if mode == "unopened":
@@ -193,10 +252,20 @@ for line in sys.stdin:
             update("usage_update", used=999 if op == "session/load" else 6, size=4096)
         config = {"configOptions": options()} if mode in ("options", "ignored") else {}
         if mode == "legacy":
-            config = {"models": {"currentModelId": model, "availableModels":
-                       [{"modelId": "small"}, {"modelId": "large"}]},
-                      "configOptions": [dict(id="reasoning_effort", type="select", currentValue=effort,
-                                             options=[{"value": "low"}, {"value": "high"}])]}
+            config = {
+                "models": {
+                    "currentModelId": model,
+                    "availableModels": [{"modelId": "small"}, {"modelId": "large"}],
+                },
+                "configOptions": [
+                    {
+                        "id": "reasoning_effort",
+                        "type": "select",
+                        "currentValue": effort,
+                        "options": [{"value": "low"}, {"value": "high"}],
+                    }
+                ],
+            }
         if mode == "ambiguous":
             config = {"configOptions": options() + [dict(options()[1], id="also_model")]}
         if mode == "collision":
@@ -222,11 +291,11 @@ for line in sys.stdin:
             update("available_commands_update", availableCommands=[])
             continue
         if mode == "late":
-            time.sleep(.2)
+            time.sleep(0.2)
         if op == "session/load" and mode == "silent":
             continue
         if op == "session/load":
-            time.sleep(.035)
+            time.sleep(0.035)
         update("available_commands_update", availableCommands=[{"name": "echo", "description": "Echo"}])
     elif op == "session/set_model":
         assert mode == "legacy" and params == {"sessionId": session, "modelId": "large"}
@@ -235,8 +304,19 @@ for line in sys.stdin:
     elif op == "session/set_config_option" and mode == "legacy":
         assert params["configId"] == "reasoning_effort"
         effort = params["value"]
-        emit(id=rid, result={"configOptions": [dict(id="reasoning_effort", type="select",
-             currentValue=effort, options=[{"value": "low"}, {"value": "high"}])]})
+        emit(
+            id=rid,
+            result={
+                "configOptions": [
+                    {
+                        "id": "reasoning_effort",
+                        "type": "select",
+                        "currentValue": effort,
+                        "options": [{"value": "low"}, {"value": "high"}],
+                    }
+                ]
+            },
+        )
     elif op == "session/set_config_option":
         assert params["sessionId"] == session and mode in ("options", "ignored")
         if params["configId"] == "engine":
@@ -260,9 +340,20 @@ for line in sys.stdin:
         if text in ("hold", "revoke", "ignore-cancel"):
             continue
         if mode == "usage":
-            update("usage_update", size=4096, used=20, cost={"amount":2, "currency":"credits", "_meta":"PRIVATE"})
+            update(
+                "usage_update",
+                size=4096,
+                used=20,
+                cost={"amount": 2, "currency": "credits", "_meta": "PRIVATE"},
+            )
             update("usage_update", used=-1, size=1000)
-            emit(method="session/update", params={"sessionId":"other", "update":dict(sessionUpdate="usage_update", used=300, size=1000)})
+            emit(
+                method="session/update",
+                params={
+                    "sessionId": "other",
+                    "update": {"sessionUpdate": "usage_update", "used": 300, "size": 1000},
+                },
+            )
         if text == "crash":
             sys.exit(10)
         if text == "broken":
@@ -283,7 +374,7 @@ for line in sys.stdin:
             # Vary byte offsets across block boundaries, including JSON
             # escapes that expand when Pai serializes the response.
             for i in range(6):
-                chunk("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192)
+                chunk("a" + ('派🚀e\u0301\n\t"\\\x01' + str(i)) * 8192)
             finish(reason="end_turn" if text == "unicode-result" else "max_tokens")
         elif text == "varied-result":
             # More distinct characters than a window's escape cache can hold.
@@ -307,8 +398,10 @@ for line in sys.stdin:
             params = {
                 "sessionId": session,
                 "toolCall": {"toolCallId": "1", "title": "Check file"},
-                "options": [{"optionId": kind, "kind": kind, "name": kind}
-                            for kind in ("allow_once", "reject_once", "allow_always")]
+                "options": [
+                    {"optionId": kind, "kind": kind, "name": kind}
+                    for kind in ("allow_once", "reject_once", "allow_always")
+                ],
             }
             emit(id="approval", method="session/request_permission", params=params)
             if text == "multiple":
@@ -322,6 +415,7 @@ for line in sys.stdin:
             finish("burst done")
         elif text == "delegate":
             import subprocess
+
             pai = os.environ["TEST_PAI"]
             child = subprocess.check_output([pai, "new", "--", sys.executable, __file__], text=True).strip()
             ref = subprocess.check_output([pai, "send", child, "hello"], text=True).strip()
@@ -359,5 +453,5 @@ if mode in ("save", "stuck"):
     Path(session + ".closing").touch()
     if mode == "stuck":
         time.sleep(30)
-    time.sleep(.035)
+    time.sleep(0.035)
     Path(session + ".saved").touch()

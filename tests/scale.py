@@ -1,13 +1,14 @@
 """Opt-in async batch, full queues, cancellation and crash recovery with 1-100 ACP workers."""
-from concurrent.futures import ThreadPoolExecutor
+
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 pai = Path(sys.argv[1]).resolve()
 agent = Path(__file__).with_name("agent.py").resolve()
@@ -17,16 +18,24 @@ if not 1 <= count <= 100:
 
 
 def call(*args, code=0):
-    p = subprocess.run([pai, "--json", *args], cwd=root, env=env,
-                       capture_output=True, text=True, timeout=30)
+    p = subprocess.run([pai, "--json", *args], cwd=root, env=env, capture_output=True, text=True, timeout=30)
     assert p.returncode == code, (args, p.returncode, p.stdout[:200], p.stderr[:200])
     return json.loads(p.stdout)
 
 
 def dispatch():
-    jobs = [{"cmd": "new", "parent": parent, "key": str(i), "tag": str(i),
-             "prompt": "hold", "async": True, "argv": [sys.executable, str(agent)]}
-            for i in range(count)]
+    jobs = [
+        {
+            "cmd": "new",
+            "parent": parent,
+            "key": str(i),
+            "tag": str(i),
+            "prompt": "hold",
+            "async": True,
+            "argv": [sys.executable, str(agent)],
+        }
+        for i in range(count)
+    ]
     wire = "".join(json.dumps(row) + "\n" for row in jobs)
     lines = subprocess.check_output([pai, "--jsonl"], cwd=root, env=env, input=wire, text=True, timeout=60)
     replies = [json.loads(line) for line in lines.splitlines()]
@@ -39,7 +48,11 @@ def dispatch():
 
 def check_group(status, latest, queued):
     assert call(*scope, "--summary")["summary"] == {
-        "total": count, "queued": queued, "status": {status: count}, "latest": {latest: count}}
+        "total": count,
+        "queued": queued,
+        "status": {status: count},
+        "latest": {latest: count},
+    }
 
 
 def start(i, receipt):
@@ -75,7 +88,7 @@ def shutdown():
     try:
         os.kill(pid, signal.SIGKILL)
         for _ in range(500):
-            time.sleep(.01)
+            time.sleep(0.01)
             os.kill(pid, 0)
     except ProcessLookupError:
         return
@@ -87,7 +100,7 @@ with tempfile.TemporaryDirectory() as directory:
     env = dict(os.environ, PAI_HOME=str(root / "state"), PAI_SESSION="")
     state = root / "state"
     state.mkdir(mode=0o700)
-    (state / "limits.json").write_text(json.dumps(dict(workers=count + 1, queue=1, total_queue=count)))
+    (state / "limits.json").write_text(json.dumps({"workers": count + 1, "queue": 1, "total_queue": count}))
     scope = ("ls", "--children", "@lead")
     try:
         parent = call("new", "--name", "lead", "--", sys.executable, agent)["id"]
@@ -105,10 +118,14 @@ with tempfile.TemporaryDirectory() as directory:
             check_group("running", "queued", count)
             sessions = {s["id"]: s for s in call(*scope)["sessions"]}
             assert len(sessions) == count
-            assert all(sessions[s]["active_ref"] == h and sessions[s]["queued"] == "1"
-                       for _, s, _, h, *_ in rows)
+            assert all(
+                sessions[s]["active_ref"] == h and sessions[s]["queued"] == "1" for _, s, _, h, *_ in rows
+            )
             mid = time.perf_counter()
-            print(f"{count} accepted in {admitted-t:.3f}s, blocked + cancelled + queued in {mid-t:.2f}s", flush=True)
+            print(
+                f"{count} accepted in {admitted - t:.3f}s, blocked + cancelled + queued in {mid - t:.2f}s",
+                flush=True,
+            )
             shutdown()
             check_group("offline", "queued", count)
             list(pool.map(recover, rows))
@@ -116,8 +133,17 @@ with tempfile.TemporaryDirectory() as directory:
             cursor = "0"
             seen = set()
             while len(seen) < count:
-                batch = call("wait", "@lead", "--children", "--event", "turn.completed",
-                             "--after", cursor, "--timeout", "3")
+                batch = call(
+                    "wait",
+                    "@lead",
+                    "--children",
+                    "--event",
+                    "turn.completed",
+                    "--after",
+                    cursor,
+                    "--timeout",
+                    "3",
+                )
                 assert len(batch["events"]) == min(50, count - len(seen))
                 for event in batch["events"]:
                     assert int(event["seq"]) > int(cursor)
@@ -127,8 +153,10 @@ with tempfile.TemporaryDirectory() as directory:
                     seen.add(ref)
                 assert cursor == batch["cursor"]
             assert seen == {r[4] for r in rows}
-            settled = call("wait", "@lead", "--event", "children.settled", "--after", cursor, "--timeout", "3")
+            settled = call(
+                "wait", "@lead", "--event", "children.settled", "--after", cursor, "--timeout", "3"
+            )
             assert settled["events"][0]["id"] == parent
-            print(f"Recovered all in {time.perf_counter()-mid:.2f}s, no duplicate dispatch")
+            print(f"Recovered all in {time.perf_counter() - mid:.2f}s, no duplicate dispatch")
     finally:
         shutdown()

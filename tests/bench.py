@@ -1,14 +1,15 @@
 """Benchmark a local executable. Options: --search, --jsonl, --scale, --shell, --memory, --unicode, --varied, --pressure, --pages, --history, --native."""
+
 import json
 import os
-from pathlib import Path
 import signal
 import socket
 import sqlite3
-from statistics import median
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+from statistics import median
 from time import perf_counter_ns
 
 exe = str(Path(sys.argv[1]).resolve())
@@ -23,7 +24,9 @@ def measure(label, fn, n=100):
         start = perf_counter_ns()
         fn()
         samples.append((perf_counter_ns() - start) / 1e6)
-    print(f"{label:30} n={n:3} median={median(samples):7.3f} ms  p95={sorted(samples)[int(n*.95)-1]:7.3f} ms")
+    print(
+        f"{label:30} n={n:3} median={median(samples):7.3f} ms  p95={sorted(samples)[int(n * 0.95) - 1]:7.3f} ms"
+    )
 
 
 def cli(*args):
@@ -72,23 +75,30 @@ def search_bench():
     # insert triggers without launching thousands of harness processes.
     cli("stop", agent, "--close")
     with sqlite3.connect("pai.db") as db:
-        db.execute("""with recursive n(i) as (values(1) union all select i+1 from n where i<5000)
+        db.execute(
+            """with recursive n(i) as (values(1) union all select i+1 from n where i<5000)
                       insert into sessions(id,cwd,status)
-                      select printf('%016x',i),?,'offline' from n""", (os.getcwd(),))
-        db.execute("""with recursive n(i) as (values(1) union all select i+1 from n where i<30)
+                      select printf('%016x',i),?,'offline' from n""",
+            (os.getcwd(),),
+        )
+        db.execute(
+            """with recursive n(i) as (values(1) union all select i+1 from n where i<30)
                       insert into turns(id,prompt)
                       select s.id,'example from history' from sessions s cross join n where s.id!=?""",
-                   (agent,))
-        pages, = db.execute("pragma page_count").fetchone()
-        size, = db.execute("pragma page_size").fetchone()
+            (agent,),
+        )
+        (pages,) = db.execute("pragma page_count").fetchone()
+        (size,) = db.execute("pragma page_size").fetchone()
     db.close()
-    print(f"5,000 synthetic mailboxes, 150,000 turns, database {pages*size/1048576:.1f} MiB")
+    print(f"5,000 synthetic mailboxes, 150,000 turns, database {pages * size / 1048576:.1f} MiB")
     with subprocess.Popen([exe, "--jsonl"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+
         def page():
             p.stdin.write(b'{"cmd":"read","project":true,"grep":"no-such-text"}\n')
             p.stdin.flush()
             reply = json.loads(p.stdout.readline())["response"]
             assert reply["scanned"] == 64 and reply["truncated"] and not reply["matches"]
+
         page()
         measure("JSONL project search, 64 turns", page, 20)
         p.stdin.close()
@@ -98,6 +108,7 @@ def search_bench():
 def stream_bench():
     workers = [agent] + [cli("new", "--", sys.executable, peer)["id"] for _ in range(7)]
     with subprocess.Popen([exe, "--jsonl"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+
         def exchange(request):
             p.stdin.write(json.dumps(request).encode() + b"\n")
             p.stdin.flush()
@@ -107,8 +118,8 @@ def stream_bench():
 
         def stream(cmd, target, message=""):
             if cmd == "send":
-                return exchange(dict(cmd=cmd, id=target, message=message))
-            return exchange(dict(cmd=cmd, refs=[target], result=True))
+                return exchange({"cmd": cmd, "id": target, "message": message})
+            return exchange({"cmd": cmd, "refs": [target], "result": True})
 
         def batch(run):
             refs = [run("send", worker, "ping")["ref"] for worker in workers]
@@ -118,9 +129,9 @@ def stream_bench():
         def separate(cmd, target, message=""):
             return cli(cmd, target, message if cmd == "send" else "--result")
 
-        exchange(dict(cmd="ls"))
+        exchange({"cmd": "ls"})
         measure("CLI ls, 8 workers", lambda: cli("ls"))
-        measure("JSONL ls, 8 workers", lambda: exchange(dict(cmd="ls")))
+        measure("JSONL ls, 8 workers", lambda: exchange({"cmd": "ls"}))
         measure("CLI 8 send + wait --result", lambda: batch(separate), 25)
         measure("JSONL 8 send + wait --result", lambda: batch(stream), 25)
         p.stdin.close()
@@ -165,8 +176,7 @@ for kind in baseline fresh direct; do
     measure "$runner" --json wait "$2"
 done
 """
-    subprocess.run(["zsh", "-fc", script, "bench", exe, ref, baseline],
-                   env=env, check=True, timeout=60)
+    subprocess.run(["zsh", "-fc", script, "bench", exe, ref, baseline], env=env, check=True, timeout=60)
 
 
 def burst(driver=None):
@@ -192,35 +202,42 @@ def burst(driver=None):
         active = raw("send", worker, "burst")["ref"]
         with submit(cmd="wait", args=[active]) as wait:
             import select
+
             while not select.select([wait], [], [], 0)[0]:
                 t = perf_counter_ns()
                 assert raw("read", ref)["turns"][0]["status"] == "done"
-                samples.append((perf_counter_ns()-t)/1e6)
+                samples.append((perf_counter_ns() - t) / 1e6)
             assert wait.makefile("rb").readline().startswith(b"0")
-        durations.append((perf_counter_ns()-start)/1e6)
+        durations.append((perf_counter_ns() - start) / 1e6)
         assert raw("read", active)["turns"][0]["result"] == ("echo burst" if driver else "burst done")
         if driver:
             db = sqlite3.connect("file:pai.db?mode=ro", uri=True)
             try:
-                rows = db.execute("select kind,data from events where turn=? and kind like 'tool%' order by seq",
-                                  (active.split(":")[1],))
+                rows = db.execute(
+                    "select kind,data from events where turn=? and kind like 'tool%' order by seq",
+                    (active.split(":")[1],),
+                )
                 assert [(k, json.loads(d)["toolCallId"]) for k, d in rows] == [
-                    (k, f"t{i}") for i in range(2000) for k in ("tool_call", "tool_call_update")]
+                    (k, f"t{i}") for i in range(2000) for k in ("tool_call", "tool_call_update")
+                ]
             finally:
                 db.close()
     print(f"{driver or 'ACP'} {4000 if driver else 4001} tool events median={median(durations):.3f} ms")
-    print(f"Peer read under load n={len(samples)} median={median(samples):.3f} ms "
-          f"p95={sorted(samples)[int(len(samples)*.95)]:.3f} ms")
+    print(
+        f"Peer read under load n={len(samples)} median={median(samples):.3f} ms "
+        f"p95={sorted(samples)[int(len(samples) * 0.95)]:.3f} ms"
+    )
     cli("stop", worker, "--close")
 
 
 def memory(mode):
     from concurrent.futures import ThreadPoolExecutor
     from time import sleep
+
     workers = [agent] + [cli("new", "--", sys.executable, peer)["id"] for _ in range(7)]
     if mode == "--unicode":
         prompt = "unicode-result"
-        expected = "".join("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192 for i in range(6))
+        expected = "".join("a" + ('派🚀e\u0301\n\t"\\\x01' + str(i)) * 8192 for i in range(6))
     elif mode == "--varied":
         prompt = "varied-result"
         expected = "".join(chr(0x4E00 + i) for i in range(4096)) * 64
@@ -240,8 +257,10 @@ def memory(mode):
     with ThreadPoolExecutor(8) as pool:
         for _ in range(rounds):
             list(pool.map(fetch, refs * repeats))
-            print(f"RSS after {len(refs)*repeats} more 768 KiB replies", rss(), "KiB")
-    print(f"{rounds*len(refs)*repeats} verified reads in {(perf_counter_ns()-start)/1e9:.2f}s, daemon CPU {cpu_seconds()-cpu:.2f}s")
+            print(f"RSS after {len(refs) * repeats} more 768 KiB replies", rss(), "KiB")
+    print(
+        f"{rounds * len(refs) * repeats} verified reads in {(perf_counter_ns() - start) / 1e9:.2f}s, daemon CPU {cpu_seconds() - cpu:.2f}s"
+    )
     for worker in workers:
         cli("stop", worker, "--close")
     sleep(1)
@@ -262,6 +281,7 @@ def pressure():
     # Distinct durable answers prevent reply sharing or a single hot row
     # from hiding the cost of slow consumers. Keep every socket open.
     from time import sleep
+
     refs = large_answers(128)
     sleep(1)
     print(f"Before readers {rss()} KiB")
@@ -281,23 +301,24 @@ def pressure():
         with sock, sock.makefile("rb") as f:
             row = json.loads(f.readline())
             if i % 2 == 0:
-                row, = row["turns"]
+                (row,) = row["turns"]
             assert row["ref"] == refs[i]
             assert row["result"] == "".join(f"large:{i}/{n}".ljust(131072, "x") for n in range(6))
-    print(f"128 verified 768 KiB replies in {(perf_counter_ns()-start)/1e9:.3f}s")
+    print(f"128 verified 768 KiB replies in {(perf_counter_ns() - start) / 1e9:.3f}s")
     sleep(1)
     print(f"After readers {rss()} KiB")
 
 
 def pages():
     from shutil import which
+
     refs = large_answers(20)
     clients = [socket.socket(socket.AF_UNIX) for _ in range(16)]
     for sock in clients:
         sock.settimeout(10)
         sock.connect("pai.sock")
     rpc(cmd="ls")  # All clients accepted by this isolated benchmark daemon.
-    request = dict(cmd="5/read", id=agent, cwd=os.getcwd(), limit=20)
+    request = {"cmd": "5/read", "id": agent, "cwd": os.getcwd(), "limit": 20}
     wire = json.dumps(request).encode() + b"\n"
     # Make every client readable in one poll batch to expose scratch peaks.
     os.kill(pid, signal.SIGSTOP)
@@ -333,16 +354,19 @@ def history():
         refs.append(ref)
     turns = [ref.split(":")[1] for ref in refs]
     with sqlite3.connect("file:pai.db?mode=ro", uri=True) as db:
-        count, = db.execute("select count(*) from events where kind in ('tool_call','tool_call_update')").fetchone()
-        pages, = db.execute("pragma page_count").fetchone()
-        size, = db.execute("pragma page_size").fetchone()
+        (count,) = db.execute(
+            "select count(*) from events where kind in ('tool_call','tool_call_update')"
+        ).fetchone()
+        (pages,) = db.execute("pragma page_count").fetchone()
+        (size,) = db.execute("pragma page_size").fetchone()
     db.close()
     assert count == 16 * 4001
-    print(f"{len(refs)} turns, {count:,} tool events, database {pages*size//1024} KiB, RSS {rss()} KiB")
+    print(f"{len(refs)} turns, {count:,} tool events, database {pages * size // 1024} KiB, RSS {rss()} KiB")
 
     def replay(scope, args):
-        page = rpc(cmd="wait", mode="--after", args=args, after="0",
-                   scope=scope, filter="completed", timeout=2)
+        page = rpc(
+            cmd="wait", mode="--after", args=args, after="0", scope=scope, filter="completed", timeout=2
+        )
         assert [e["turn"] for e in page["events"]] == turns
         assert page["cursor"] == page["events"][-1]["seq"]
 
@@ -369,7 +393,7 @@ def history():
     measure("Socket session completions", lambda: replay("", [worker]), 30)
     measure("Socket child completions", lambda: replay("--children", [agent]), 30)
     measure("Socket project completions", lambda: replay("--project", []), 30)
-    print(f"Daemon CPU for 150 history requests {cpu_seconds()-start:.2f}s")
+    print(f"Daemon CPU for 150 history requests {cpu_seconds() - start:.2f}s")
     measure("CLI child completions", children, 30)
     measure("CLI catch-up (three commands)", catch_up, 30)
     cli("stop", worker, "--close")
@@ -380,7 +404,7 @@ def stalled():
     other = cli("new", "--", sys.executable, peer)["id"]
     hold = raw("send", other, "hold")["ref"]
     waits = []
-    for count in ([32, 128, 512] if scale else [32]):
+    for count in [32, 128, 512] if scale else [32]:
         while len(waits) < count:
             waits.append(submit(cmd="wait", args=[hold]))
             if len(waits) % 32 == 0:
@@ -403,7 +427,7 @@ with tempfile.TemporaryDirectory() as tmp:
     cli("ls")
     pid = int(Path("daemon.lock").read_text())
     try:
-        print(f"Cold ls {(perf_counter_ns()-start)/1e6:.3f} ms, binary {Path(exe).stat().st_size} bytes")
+        print(f"Cold ls {(perf_counter_ns() - start) / 1e6:.3f} ms, binary {Path(exe).stat().st_size} bytes")
         measure("CLI ls", lambda: cli("ls"))
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")

@@ -1,10 +1,9 @@
 """Black-box tests of the installed executable and real IPC and ACP streams."""
-from concurrent.futures import ThreadPoolExecutor
+
 import hashlib
 import json
 import os
 import resource
-from pathlib import Path
 import signal
 import socket
 import sqlite3
@@ -12,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
@@ -22,19 +23,30 @@ agent = str(Path(__file__).with_name("agent.py").resolve())
 schema = json.loads(subprocess.check_output([pai, "--schema"]))
 Draft202012Validator.check_schema(schema)
 validator = Draft202012Validator(schema)
-for invalid in ({"version": "x"}, {"schema_version": 1}, {"schema_version": 1, "error": "bad"},
-                {"schema_version": 1, "sessions": [{"id": "missing status"}]},
-                {"schema_version": 1, "events": [{"seq": 1}]},
-                {"schema_version": 1, "status": "accepted"},
-                {"schema_version": 1, "status": "done", "ref": "bad"},
-                {"schema_version": 2, "status": "accepted", "ref": "s:1"}):
+for invalid in (
+    {"version": "x"},
+    {"schema_version": 1},
+    {"schema_version": 1, "error": "bad"},
+    {"schema_version": 1, "sessions": [{"id": "missing status"}]},
+    {"schema_version": 1, "events": [{"seq": 1}]},
+    {"schema_version": 1, "status": "accepted"},
+    {"schema_version": 1, "status": "done", "ref": "bad"},
+    {"schema_version": 2, "status": "accepted", "ref": "s:1"},
+):
     assert not validator.is_valid(invalid)
 print("JSON Schema v1 validation enabled")
 
 
 def call(*args, code=0, cwd=None, sender="", stdin=None):
-    p = subprocess.run([pai, "--json", *args], env={**env, "PAI_SESSION": sender},
-                       cwd=cwd or project, capture_output=True, timeout=12, text=True, input=stdin)
+    p = subprocess.run(
+        [pai, "--json", *args],
+        env={**env, "PAI_SESSION": sender},
+        cwd=cwd or project,
+        capture_output=True,
+        timeout=12,
+        text=True,
+        input=stdin,
+    )
     assert p.returncode == code, (args[:2], p.returncode, p.stdout[:500], p.stderr[:500])
     response = json.loads(p.stdout)
     assert response["schema_version"] == 1, args[:2]
@@ -64,8 +76,13 @@ def wait(ref, code=0):
 def check_constraints(running, queued, finished):
     db = sqlite3.connect(state / "pai.db")
     try:
-        for ref, invalid in [(running, "queued"), (queued, "running"),
-                             (queued, "done"), (finished, "running"), (finished, "bogus")]:
+        for ref, invalid in [
+            (running, "queued"),
+            (queued, "running"),
+            (queued, "done"),
+            (finished, "running"),
+            (finished, "bogus"),
+        ]:
             try:
                 db.execute("update turns set status=? where turn=?", (invalid, ref.split(":")[1]))
             except sqlite3.IntegrityError:
@@ -163,7 +180,8 @@ def harnesses():
     assert len(names) == len(set(names))
     assert not any(h["installed"] for h in all_rows)
     assert {h["name"]: h["successor"] for h in all_rows if h["successor"]} == {
-        "cursor": "grok", "gemini": "agy",
+        "cursor": "grok",
+        "gemini": "agy",
     }
     expected = {
         "agy": ["agy", "acp"],
@@ -199,8 +217,14 @@ os.execv(sys.executable, [sys.executable, {agent!r}])
     assert not launch.exists() and not state.exists()
     state.mkdir(mode=0o700)
     config = state / "harnesses.json"
-    for invalid in ("not-json", "[]", '{"claude-acp":["fx"]}', '{"test":"fx acp"}',
-                    '{"test":["./agent"]}', '{"test":["fx",2]}'):
+    for invalid in (
+        "not-json",
+        "[]",
+        '{"claude-acp":["fx"]}',
+        '{"test":"fx acp"}',
+        '{"test":["./agent"]}',
+        '{"test":["fx",2]}',
+    ):
         config.write_text(invalid)
         call("ls", "--harnesses", code=2)
     config.write_text(json.dumps({"local": [str(path / "fx"), "acp", "--arg with spaces"]}))
@@ -208,17 +232,22 @@ os.execv(sys.executable, [sys.executable, {agent!r}])
     call("new", "local", code=2)
     config.chmod(0o600)
     assert not (state / "daemon.lock").exists()
-    for name, argv in {**expected, "antigravity-acp": expected["agy"],
-                       "grok-build": expected["grok"], "muse-code": expected["muse"],
-                       "local": ["fx", "acp", "--arg with spaces"]}.items():
+    for name, argv in {
+        **expected,
+        "antigravity-acp": expected["agy"],
+        "grok-build": expected["grok"],
+        "muse-code": expected["muse"],
+        "local": ["fx", "acp", "--arg with spaces"],
+    }.items():
         extra = ["--json", "$(should-not-run)", "a b"]
         sid = call("new", name, "--", *extra)["id"]
         assert json.loads(launch.read_text()) == argv + extra
         call("stop", sid, "--close")
     config.write_text(json.dumps({"contract": [sys.executable, agent, "marker"]}))
     suite = Path(__file__).with_name("live.py").resolve()
-    result = subprocess.check_output([sys.executable, suite, "--prompt", pai, "contract"],
-                                     cwd=project, env=env, timeout=15, text=True)
+    result = subprocess.check_output(
+        [sys.executable, suite, "--prompt", pai, "contract"], cwd=project, env=env, timeout=15, text=True
+    )
     report = json.loads(result)
     assert report["prompt"] == report["load"] == report["recall"] == "ok"
     config.unlink()
@@ -280,8 +309,12 @@ sys.stdout.buffer.write(run.stdout)
 sys.exit(run.returncode)
 """)
     transport.chmod(0o700)
-    env.update(HOME=str(root), PATH=str(client)+os.pathsep+previous["PATH"],
-               TEST_CLIENT="CLIENT_SHOULD_STAY_LOCAL", PAI_HOME=str(root/"client-state"))
+    env.update(
+        HOME=str(root),
+        PATH=str(client) + os.pathsep + previous["PATH"],
+        TEST_CLIENT="CLIENT_SHOULD_STAY_LOCAL",
+        PAI_HOME=str(root / "client-state"),
+    )
     try:
         prefix = ("--host", "mini")
         for bad in ("-option", "a;echo", "x y", "x@y@z", "a/b", "", "@foo"):
@@ -295,10 +328,10 @@ sys.exit(run.returncode)
         call("wait", "mini/@mine", "other/@worker", code=2)
         call("wait", "mini/@mine", "local", code=2)
         call(*prefix, "send", "other/@mine", "fail", code=2)
-        assert not (host/"calls").exists()
+        assert not (host / "calls").exists()
         missing = call(*prefix, "--cwd", "missing", "new", "agy", code=3)
         assert missing["error"]["code"] == "workspace_unavailable"
-        assert not (host/"missing").exists() and not state.exists()
+        assert not (host / "missing").exists() and not state.exists()
         installed = call(*prefix, "ls", "--installed")["harnesses"]
         assert [h["name"] for h in installed] == ["agy"]
         assert not state.exists()
@@ -319,13 +352,13 @@ sys.exit(run.returncode)
         assert call(*attempt, stdin=message, code=1)["error"]["code"] == "delivery_uncertain"
         env.pop("BREAK")
         ref = call(*attempt, stdin=message)["ref"]
-        assert ref.startswith(sid+":") and wait(ref)["status"] == "done"
+        assert ref.startswith(sid + ":") and wait(ref)["status"] == "done"
         row = read(ref)
-        assert row["result"] == "echo "+message and row["ref"] == ref
-        assert not (project_path/"bad").exists()
+        assert row["result"] == "echo " + message and row["ref"] == ref
+        assert not (project_path / "bad").exists()
         events = call("read", sid, "--events")["events"]
         assert sum(e["kind"] == "running" for e in events) == 1
-        assert call("read",sid,"--events","--limit","1")["events"] == events[:1]
+        assert call("read", sid, "--events", "--limit", "1")["events"] == events[:1]
         assert all(e["id"] == sid for e in events)
         assert call("read", ref, "--packet")["source"] == ref
         assert call("read", ref, "--progress")["ref"] == ref
@@ -335,10 +368,12 @@ sys.exit(run.returncode)
         assert child["parent"] == sid and call("ls", "--children", sid)["sessions"][0]["id"] == child["id"]
         assert call("ls", "--children", sid, "--summary")["summary"]["total"] == 1
         call("stop", child["id"], "--close")
-        queued_first = call(*prefix,"new","agy","--async","--prompt","remote")
-        assert queued_first["status"] == "accepted" and queued_first["ref"].startswith(queued_first["id"] + ":")
-        assert call("wait",queued_first["ref"],"--result")["result"] == "echo remote"
-        call("stop",queued_first["id"],"--close")
+        queued_first = call(*prefix, "new", "agy", "--async", "--prompt", "remote")
+        assert queued_first["status"] == "accepted" and queued_first["ref"].startswith(
+            queued_first["id"] + ":"
+        )
+        assert call("wait", queued_first["ref"], "--result")["result"] == "echo remote"
+        call("stop", queued_first["id"], "--close")
         held, queued = send(sid, "hold"), send(sid, "next")
         assert call("read", sid, "--queue")["refs"] == [queued]
         assert call("wait", held, "--timeout", "1", code=4)["error"]["code"] == "wait_timeout"
@@ -350,31 +385,42 @@ sys.exit(run.returncode)
         assert ticket["ref"] == permission
         call("send", sid, "--select", ticket["ticket"], "reject_once")
         wait(permission)
-        assert len(call("wait", send(sid,"large"), "--result")["result"]) == 786432
+        assert len(call("wait", send(sid, "large"), "--result")["result"]) == 786432
         call("stop", sid, "--close")
         assert call("send", sid, "--resume")["native"] == opened["native"]
         call("stop", sid, "--close")
-        for failure in ("down","noise"):
+        for failure in ("down", "noise"):
             env["BREAK"] = failure
             assert call("read", ref, code=1)["error"]["code"] == "transport_error"
         env.pop("BREAK")
         other = host / "new dir ' ; $(touch oops)"
         other.mkdir()
-        for path in (str(other), "~/"+other.name, other.name):
+        for path in (str(other), "~/" + other.name, other.name):
             assert not call("--host", "user@mini", "--cwd", path, "ls")["sessions"]
-        assert not (host/"oops").exists()
+        assert not (host / "oops").exists()
         assert not Path(env["PAI_HOME"]).exists()
         # A loaded Zsh must route remote selectors even with a live local socket.
-        result = subprocess.check_output(["zsh","-fc",'''
+        result = subprocess.check_output(
+            [
+                "zsh",
+                "-fc",
+                """
             set -eu
             eval "$(pai --shell zsh)"
             pai ls >/dev/null
             pai --json read "$1"
-        ''', "test", ref], env={**env, "PAI_SESSION":""}, cwd=project, timeout=10)
+        """,
+                "test",
+                ref,
+            ],
+            env={**env, "PAI_SESSION": ""},
+            cwd=project,
+            timeout=10,
+        )
         assert json.loads(result)["turns"][0]["ref"] == ref
         print("remote placement, host-qualified receipts, isolated workspaces, failures and recovery passed")
     finally:
-        lock = Path(env["PAI_HOME"])/"daemon.lock"
+        lock = Path(env["PAI_HOME"]) / "daemon.lock"
         if lock.exists():
             os.kill(int(lock.read_text()), signal.SIGTERM)
         env.clear()
@@ -430,8 +476,14 @@ if pai --json read "$sid"; then exit 13; else [[ $? == 3 ]]; fi
 cd -q -- "$OLDPWD"
 pai stop "$sid" --close
 """
-    result = subprocess.run(["zsh", "-fc", script, "test", sys.executable, agent], cwd=project,
-                            env=shell_env, text=True, capture_output=True, timeout=20)
+    result = subprocess.run(
+        ["zsh", "-fc", script, "test", sys.executable, agent],
+        cwd=project,
+        env=shell_env,
+        text=True,
+        capture_output=True,
+        timeout=20,
+    )
     assert result.returncode == 0, (result.returncode, result.stdout[:500], result.stderr[:500])
     assert "unknown session" in result.stderr
     rows = result.stdout.splitlines()
@@ -453,9 +505,14 @@ pai stop "$sid" --close
         listener.listen()
         listener.settimeout(3)
         script = 'eval "$(pai --shell zsh)"; pai --json send abc hello'
-        with subprocess.Popen(["zsh", "-fc", script], cwd=project,
-                              env=dict(shell_env, PAI_HOME=str(lost)), stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True) as client:
+        with subprocess.Popen(
+            ["zsh", "-fc", script],
+            cwd=project,
+            env=dict(shell_env, PAI_HOME=str(lost)),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as client:
             with listener.accept()[0] as conn:
                 conn.settimeout(3)
                 with conn.makefile("rb") as f:
@@ -491,8 +548,10 @@ def migration():
             insert into events values(1,'old',1,'tool_call','legacy output',1);
             insert into turns values(2,'old','','possibly sent','running',NULL,'');
         """)
-        db.execute("insert into sessions values('old',?,'','','[]','native',1,'[]','idle','')",
-                   (str(project.resolve()),))
+        db.execute(
+            "insert into sessions values('old',?,'','','[]','native',1,'[]','idle','')",
+            (str(project.resolve()),),
+        )
     assert read("old:1")["result"] == "original"
     assert call("read", "--project", "--grep", "original")["matches"][0]["ref"] == "old:1"
     assert call("send", "old", "--key", "receipt", "saved")["ref"] == "old:1"
@@ -505,7 +564,7 @@ def migration():
     # Invalid trailing bytes in legacy data cannot eat the matching span.
     kill()
     with sqlite3.connect(state / "pai.db") as db:
-        db.execute("update turns set result=? where turn=1", (b"x" + b"\x80"*200,))
+        db.execute("update turns set result=? where turn=1", (b"x" + b"\x80" * 200,))
     assert call("read", "old", "--grep", "x")["matches"][0]["excerpt"] == "x"
     print("in-place migration and idempotent recovery passed")
 
@@ -515,9 +574,13 @@ def contracts():
         return call("read", sid, "--capabilities")
 
     assert call("read", "unknown", code=3)["error"]["code"] == "session_not_found"
-    for mode, fault in [("authentication", "auth_required"), ("quota", "quota_exceeded"),
-                        ("opaque", "acp_error"), ("wrong", "protocol_unsupported"),
-                        ("v2-none", "acp_unsupported")]:
+    for mode, fault in [
+        ("authentication", "auth_required"),
+        ("quota", "quota_exceeded"),
+        ("opaque", "acp_error"),
+        ("wrong", "protocol_unsupported"),
+        ("v2-none", "acp_unsupported"),
+    ]:
         failure = call("new", "--", sys.executable, agent, mode, code=1)
         err = failure["error"]
         assert err["code"] == fault and not err["retryable"]
@@ -529,7 +592,9 @@ def contracts():
     assert caps(legacy)["protocol"] == 1
     assert caps(legacy)["model_selection"] == caps(legacy)["effort_selection"] == "supported"
     assert {o["method"] for o in call("read", legacy, "--config")["options"]} == {
-        "session/set_model", "session/set_config_option"}
+        "session/set_model",
+        "session/set_config_option",
+    }
     ref = send(legacy, "hello")
     wait(ref)
     assert read(ref)["result"] == "large/high"
@@ -584,7 +649,7 @@ def contracts():
     for _ in range(200):
         if read(withdrawn)["status"] == "done":
             break
-        time.sleep(.01)
+        time.sleep(0.01)
     wait(withdrawn)
     events = call("read", withdrawn, "--events")["events"]
     assert len([e for e in events if e["kind"] == "permission_cancelled"]) == 1
@@ -630,7 +695,9 @@ def drivers():
     call("new", "codex", "--model", "unknown", code=1)
     call("new", "pi", "--effort", "unconfirmed", code=1)
     with ThreadPoolExecutor(3) as pool:
-        opened = list(pool.map(lambda name: call("new", name, "--driver", "native", "--effort", "high"), names))
+        opened = list(
+            pool.map(lambda name: call("new", name, "--driver", "native", "--effort", "high"), names)
+        )
     for name in names:
         empty = call("new", name)["id"]
         call("stop", empty, "--close")
@@ -681,7 +748,8 @@ def drivers():
         before = call("read", question, "--events")["events"]
         assert before[0]["kind"] == "question"
         assert [(e["kind"], e["data"]["toolCallId"]) for e in reversed(before) if e["type"] == "tool"] == [
-            (k, tool) for tool in ("t0", "t1") for k in ("tool_call", "tool_call_update")]
+            (k, tool) for tool in ("t0", "t1") for k in ("tool_call", "tool_call_update")
+        ]
         assert blocker["questions"][0]["choices"][1]["label"] == "No"
         assert "PRIVATE" not in json.dumps(call("wait", question, sender=sid, code=6))
         ticket = blocker["ticket"]
@@ -708,13 +776,15 @@ def drivers():
                 for _ in range(100):
                     if any(e["type"] == "tool" for e in call("read", ref, "--events")["events"]):
                         break
-                    time.sleep(.01)
+                    time.sleep(0.01)
                 call("send", question, "--steer", "wrong turn", code=3)
                 response = call("send", ref, "--steer", "redirect")
                 assert response["status"] == "steer_requested"
                 wait(ref)
-                assert any(e["kind"] == outcome and e["detail"] == response["seq"]
-                           for e in call("read", ref, "--events")["events"])
+                assert any(
+                    e["kind"] == outcome and e["detail"] == response["seq"]
+                    for e in call("read", ref, "--events")["events"]
+                )
         else:
             call("send", question, "--steer", "no", code=1)
         if name in ("codex", "pi"):
@@ -740,7 +810,7 @@ def drivers():
         events = call("read", second, "--events")["events"]
         assert any(e["type"] == "usage" and e["data"]["output_tokens"] == 9 for e in events)
         usage = call("read", second, "--progress")["progress"]["usage"]
-        assert usage["scope"] == dict(pi="message", claude="turn", codex="thread")[name]
+        assert usage["scope"] == {"pi": "message", "claude": "turn", "codex": "thread"}[name]
         assert (usage["input_tokens"], usage["output_tokens"]) == (80, 9)
         assert "PRIVATE" not in json.dumps(call("read", sid, "--events"))
         assert "PRIVATE" not in json.dumps(call("read", sid, "--limit", "20"))
@@ -756,8 +826,8 @@ def drivers():
             wait(ref)
         if name == "pi":
             for prompt, expected in (
-                ("multi-usage", dict(scope="message", input_tokens=85, output_tokens=11, reports=2)),
-                ("too-many-reports", dict(scope="message", truncated=True)),
+                ("multi-usage", {"scope": "message", "input_tokens": 85, "output_tokens": 11, "reports": 2}),
+                ("too-many-reports", {"scope": "message", "truncated": True}),
             ):
                 sample = send(sid, prompt)
                 wait(sample)
@@ -774,7 +844,14 @@ def drivers():
         bad = send(sid, "bad-progress")
         assert wait(bad, 5)["status"] == "uncertain"
         assert [e["kind"] for e in call("read", bad, "--events")["events"]] == [
-            "uncertain", "tool_call_update", "tool_call", "tool_call_update", "tool_call", "running", "queued"]
+            "uncertain",
+            "tool_call_update",
+            "tool_call",
+            "tool_call_update",
+            "tool_call",
+            "running",
+            "queued",
+        ]
         assert call("send", sid, "--resume")["native"] == session["native"]
         assert wait(send(sid, "mismatch" if name == "codex" else "crash"), 5)["status"] == "uncertain"
     kill()
@@ -894,8 +971,11 @@ def run():
     assert read(large)["result"] == "x" * 786432
     # Quotes, controls and multibyte text at every offset in a 16-byte
     # block must survive both the harness pipe and single-line IPC.
-    mixed = "".join("a" * i + special + "z" * (48-i) for i in range(32)
-                    for special in ('"', "\\", "\n", "\r", "\t", "\x01", "\x7f", "派", "🚀", "e\u0301"))
+    mixed = "".join(
+        "a" * i + special + "z" * (48 - i)
+        for i in range(32)
+        for special in ('"', "\\", "\n", "\r", "\t", "\x01", "\x7f", "派", "🚀", "e\u0301")
+    )
     exact = send(b, "-", stdin=mixed)
     assert call("wait", exact, "--result")["result"] == "echo " + mixed
     assert read(exact)["prompt"] == mixed and read(exact)["result"] == "echo " + mixed
@@ -1016,12 +1096,11 @@ def run():
     send(silent, "hold")
     blocked = send(silent, "/echo retained")
     with ThreadPoolExecutor(1) as pool:
-        opening = pool.submit(call, "new", "--from", src, "--", sys.executable,
-                              agent, "unopened", code=1)
+        opening = pool.submit(call, "new", "--from", src, "--", sys.executable, agent, "unopened", code=1)
         for _ in range(300):
             if (project / "unopened").exists() and (project / "unopened").stat().st_size:
                 break
-            time.sleep(.01)
+            time.sleep(0.01)
         unopened = (project / "unopened").read_text()
         stranded = read(unopened)["ref"]
         kill()
@@ -1064,12 +1143,15 @@ def run():
     # an unfiltered project wait must still see those updates in order.
     page = call("wait", mailbox, "--event", "completed", "--after", first["cursor"], "--timeout", "1")
     assert page["cursor"] == latest and [e["event"] for e in page["events"]] == ["turn.completed"]
-    assert call("wait", "--project", "--after", first["cursor"], "--timeout", "1")["events"] == second["events"]
+    assert (
+        call("wait", "--project", "--after", first["cursor"], "--timeout", "1")["events"] == second["events"]
+    )
     assert call("read", mailbox, "--context")["context"] is None
     call("wait", mailbox, "--after", latest, "--timeout", "1", code=4)
     with sqlite3.connect(state / "pai.db") as db:
-        events = db.execute("select kind,data from events where turn=? order by seq",
-                            (burst.split(":")[1],)).fetchall()
+        events = db.execute(
+            "select kind,data from events where turn=? order by seq", (burst.split(":")[1],)
+        ).fetchall()
         assert len(events) == 4004 and events[2][0] == "tool_call"
         assert events[-2][0] == "tool_call_update" and json.loads(events[-2][1])["title"] == "3999"
         assert call("read", burst, "--events")["events"][1]["detail"] == "tool1 in_progress 3999"
@@ -1084,7 +1166,7 @@ def run():
         for _ in range(150):
             if (project / f"native-{stuck}.closing").exists():
                 break
-            time.sleep(.01)
+            time.sleep(0.01)
         assert "closing" in call("send", stuck, "--resume", code=1)["error"]["message"]
         wait(send(new(), "continue"))
         assert not closing.done()
@@ -1092,8 +1174,7 @@ def run():
     assert not (project / f"native-{stuck}.saved").exists()
 
     def plain(*args, code=0):
-        p = subprocess.run([pai, *args], cwd=project, env=env, text=True,
-                           capture_output=True, timeout=10)
+        p = subprocess.run([pai, *args], cwd=project, env=env, text=True, capture_output=True, timeout=10)
         assert p.returncode == code, (args, p.stderr)
         return (p.stderr if code else p.stdout).strip()
 
@@ -1114,7 +1195,7 @@ def run():
             os.kill(pid, 0)
         except ProcessLookupError:
             break
-        time.sleep(.01)
+        time.sleep(0.01)
     assert (project / f"native-{closing}.saved").exists()
     assert wait(outstanding, 5)["status"] == "uncertain"
     print("event batches, graceful release, escalation and daemon shutdown passed")
@@ -1141,11 +1222,13 @@ def result_streams():
     sid = new()
     good = send(sid, "unicode-result")
     failed = send(sid, "partial-result")
-    expected = "".join("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192 for i in range(6))
+    expected = "".join("a" + ('派🚀e\u0301\n\t"\\\x01' + str(i)) * 8192 for i in range(6))
     assert wait(failed, 5)["status"] == "incomplete"
     assert read(good)["result"] == expected
     packet = call("read", good, "--packet")
-    assert packet["truncated"] and packet["result"] == expected.encode()[:4096].decode("utf-8", "ignore") + "…"
+    assert (
+        packet["truncated"] and packet["result"] == expected.encode()[:4096].decode("utf-8", "ignore") + "…"
+    )
     clipped = expected.encode()[:65536].decode("utf-8", "ignore") + "…"
     assert read(sid)["result"] == clipped
     assert call("wait", failed, "--result", code=5)["result"] == expected
@@ -1193,11 +1276,13 @@ def result_streams():
         field = wire[start:].lstrip(" :\t")
         decoded, end = json.JSONDecoder().raw_decode(field)
         assert json.loads(wire)["result"] == decoded
-        return field[1:end - 1]
+        return field[1 : end - 1]
 
-    sample = ("".join(chr(i) for i in range(256)) +
-              "e\u0301派🚀\u2028\u2029\u202e\u200d\ufffd\U0010ffff" +
-              "".join(chr(i * 127) for i in range(1, 300))).encode() + b"\xff\x80\xc0\xaf"
+    sample = (
+        "".join(chr(i) for i in range(256))
+        + "e\u0301派🚀\u2028\u2029\u202e\u200d\ufffd\U0010ffff"
+        + "".join(chr(i * 127) for i in range(1, 300))
+    ).encode() + b"\xff\x80\xc0\xaf"
     escaped = encoded_result(sample)
     assert encoded_result(sample * 128) == escaped * 128
     # The first window is on the stack. Read-ahead then covers four
@@ -1241,6 +1326,7 @@ def result_streams():
     # The others must continue with the right offsets even if they
     # switch from a stack window to a larger buffer partway through.
     from contextlib import ExitStack
+
     with ExitStack() as group:
         clients = []
         for i in range(18):
@@ -1282,13 +1368,12 @@ def resources():
     error = call("new", "--", sys.executable, agent, code=1)["error"]
     assert error["code"] == "invalid_limits"
     kill()
-    config.write_text(json.dumps(dict(workers=2, queue=2, total_queue=3, idle_seconds=1)))
+    config.write_text(json.dumps({"workers": 2, "queue": 2, "total_queue": 3, "idle_seconds": 1}))
     a = new("", "--key", "alpha")
     b = new()
     health = call("ls", "--health")
     assert health["limits_valid"] and health["live"] == health["limits"]["workers"] == 2
-    assert all(w["installed"] and w["negotiated"] and w["auth"] == "unknown"
-               for w in health["workers"])
+    assert all(w["installed"] and w["negotiated"] and w["auth"] == "unknown" for w in health["workers"])
     assert not call("ls", "--health", cwd=root)["workers"]
     assert new("", "--key", "alpha") == a
     assert call("send", a, "--compact", code=1)["error"]["code"] == "driver_unsupported"
@@ -1310,14 +1395,14 @@ def resources():
     for _ in range(60):
         if call("read", b)["status"] == "offline":
             break
-        time.sleep(.05)
+        time.sleep(0.05)
     assert call("ls", "--health")["dormant_here"] == 1
     cursor = call("read", b, "--events")["events"][0]["seq"]
     notice = ("send", b, "--key", "ping", "--notify", "ready")
     posted = call(*notice, sender=a)
     assert posted == call(*notice, sender=a)
     assert call(*notice[:-1], "changed", sender=a, code=2)["error"]["code"] == "key_conflict"
-    event, = call("wait", b, "--after", cursor)["events"]
+    (event,) = call("wait", b, "--after", cursor)["events"]
     assert event["seq"] == posted["seq"] and event["kind"] == "notification"
     assert event["data"]["sender"] == a and event["detail"] == "ready"
     assert read(b)["ref"] == later and call("read", b)["status"] == "offline"
@@ -1408,21 +1493,33 @@ def config_roots():
 def large_observations():
     limit = 4 * 1024 * 1024
     accepted = []
-    for i, size in enumerate((65536, 65537, 1048576, limit, limit+1)):
+    for i, size in enumerate((65536, 65537, 1048576, limit, limit + 1)):
         name = "claude" if i % 2 else "codex"
         # Put the important fields after the answer and include nested
         # lookalikes that must be skipped by the metadata decoder.
-        payload = json.dumps(dict(last_assistant_message="!", nested={"cwd": "/", "session_id":"bad"},
-                                  cwd=str(project.resolve()), session_id="private-test-"+str(i),
-                                  hook_event_name="Stop")).encode()
+        payload = json.dumps(
+            {
+                "last_assistant_message": "!",
+                "nested": {"cwd": "/", "session_id": "bad"},
+                "cwd": str(project.resolve()),
+                "session_id": "private-test-" + str(i),
+                "hook_event_name": "Stop",
+            }
+        ).encode()
         body = payload.replace(b"!", b"private-body" + b"x" * (size - len(payload) - 11), 1)
         assert len(body) == size
-        response = subprocess.run([pai,"hook","ingest",name,"Stop"], cwd=project, env=env,
-                                  input=body, capture_output=True, timeout=6)
+        response = subprocess.run(
+            [pai, "hook", "ingest", name, "Stop"],
+            cwd=project,
+            env=env,
+            input=body,
+            capture_output=True,
+            timeout=6,
+        )
         assert not response.returncode and not response.stdout and not response.stderr
         if size <= limit:
             accepted.append(name)
-    page = call("wait","--project","--event","native.stopped","--timeout","2")
+    page = call("wait", "--project", "--event", "native.stopped", "--timeout", "2")
     assert [e["detail"] for e in page["events"]] == accepted
     assert len({e["id"] for e in page["events"]}) == len(accepted)
     assert "private-" not in json.dumps(page)
@@ -1435,11 +1532,25 @@ def agy_observations(config):
     local = project / ".agents"
     local.mkdir()
     workspace = str(project.resolve())
+
     def ingest(directory, ident, roots, event="SessionStart", harness="agy"):
-        body = dict(cwd=workspace, conversationId=ident, hookEventName=event,
-                    workspacePaths=roots, session_id=ident, hook_event_name=event)
-        r = subprocess.run([pai, "hook", "ingest", harness, event], cwd=directory, env=env,
-                           input=json.dumps(body), text=True, capture_output=True, timeout=6)
+        body = {
+            "cwd": workspace,
+            "conversationId": ident,
+            "hookEventName": event,
+            "workspacePaths": roots,
+            "session_id": ident,
+            "hook_event_name": event,
+        }
+        r = subprocess.run(
+            [pai, "hook", "ingest", harness, event],
+            cwd=directory,
+            env=env,
+            input=json.dumps(body),
+            text=True,
+            capture_output=True,
+            timeout=6,
+        )
         assert not r.returncode and not r.stdout and not r.stderr
 
     count = len(call("ls", "--external")["external"])
@@ -1464,6 +1575,7 @@ def agy_observations(config):
 
 def zsh_install():
     from shutil import which
+
     home = root / "zsh home"
     home.mkdir()
     path = root / "zsh tools"
@@ -1481,7 +1593,7 @@ def zsh_install():
         assert "zsh" not in {t["target"] for t in call("install", "skill", "--list")["targets"]}
         call("install", "skill", "zsh", code=2)
         call("install", "zsh", sender="untrusted", code=1)
-        row, = call("install", "--all", "--dry-run")["targets"]
+        (row,) = call("install", "--all", "--dry-run")["targets"]
         assert row["target"] == "zsh" and row["status"] == "would_install"
         assert row["path"] == str(rc) and not rc.exists()
         call("install", "--all")
@@ -1491,9 +1603,14 @@ def zsh_install():
         assert rc.read_bytes() == owned and not state.exists()
         # Keep startup independent of system-wide Zsh files that reset PATH.
         (home / ".zshenv").write_text('export PATH="$TEST_BIN"\n')
-        cmd = 'whence -w pai >&2; [[ $functions[pai] == *zsocket* ]] && pai --json --version'
-        shell = subprocess.run([zsh, "-dic", cmd], cwd=project, env={**env, "TEST_BIN": str(path)},
-                               timeout=5, capture_output=True)
+        cmd = "whence -w pai >&2; [[ $functions[pai] == *zsocket* ]] && pai --json --version"
+        shell = subprocess.run(
+            [zsh, "-dic", cmd],
+            cwd=project,
+            env={**env, "TEST_BIN": str(path)},
+            timeout=5,
+            capture_output=True,
+        )
         assert shell.returncode == 0, (shell.stderr, shell.stdout[:200])
         assert json.loads(shell.stdout)["schema_version"] == 1
         call("uninstall", "skill", "--all")
@@ -1571,7 +1688,9 @@ def integrations():
         settings.chmod(0o640)
         ordered = call("install", "integrations", "--all")["targets"]
         assert len(ordered) == 10
-        bridges = {r["target"]: Path(r["bridge_path"]) for r in ordered if r["bridge_status"] != "unsupported"}
+        bridges = {
+            r["target"]: Path(r["bridge_path"]) for r in ordered if r["bridge_status"] != "unsupported"
+        }
         assert set(bridges) == {"agy", "claude", "codex", "fx", "grok", "copilot", "pi"}
         before = {name: f.read_bytes() for name, f in bridges.items()}
         codex = bridges["codex"]
@@ -1602,6 +1721,7 @@ def integrations():
         assert not state.exists()
         # Replay the installed command lines as the actual harness would.
         import shlex
+
         for name in bridges:
             if name == "pi":
                 assert b"agent_settled" in before[name]
@@ -1613,14 +1733,26 @@ def integrations():
                 entry = group if name in ("agy", "copilot") else group["hooks"][0]
                 cmd = shlex.split(entry.get("bash", entry.get("command")))
             assert cmd[:4] == ["pai", "hook", "ingest", name]
-            body = dict(cwd=str(project.resolve()), session_id="private-native", hook_event_name="SessionStart",
-                        transcript_path="private-body", last_assistant_message="private-body")
+            body = {
+                "cwd": str(project.resolve()),
+                "session_id": "private-native",
+                "hook_event_name": "SessionStart",
+                "transcript_path": "private-body",
+                "last_assistant_message": "private-body",
+            }
             if name in ("agy", "grok", "copilot"):
                 body["conversationId" if name == "agy" else "sessionId"] = body.pop("session_id")
                 body["hookEventName"] = body.pop("hook_event_name")
             for sender, directory in (("controlled", project), ("", root), ("", project)):
-                r = subprocess.run([pai, *cmd[1:]], cwd=directory, env={**env, "PAI_SESSION":sender},
-                                   input=json.dumps(body), text=True, capture_output=True, timeout=6)
+                r = subprocess.run(
+                    [pai, *cmd[1:]],
+                    cwd=directory,
+                    env={**env, "PAI_SESSION": sender},
+                    input=json.dumps(body),
+                    text=True,
+                    capture_output=True,
+                    timeout=6,
+                )
                 assert r.returncode == 0 and not r.stdout and not r.stderr
         external = call("ls", "--external")["external"]
         assert {e["harness"] for e in external} == set(bridges) and len(external) == 7
@@ -1643,7 +1775,7 @@ def integrations():
         assert json.loads(bridges["codex"].read_text()) == {"extra": [42]}
         assert settings.read_text() == original, settings.read_text()
         assert settings.stat().st_mode & 0o777 == 0o640
-        assert all(not f.exists() for n,f in bridges.items() if n not in ("claude","codex"))
+        assert all(not f.exists() for n, f in bridges.items() if n not in ("claude", "codex"))
         assert all(not Path(row["path"]).exists() for row in ordered)
         for invalid in ('{"hooks": {}, "hooks": {}}', '{"hooks": {"Stop": null}}', "// comment", "[1]"):
             settings.write_text(invalid)
@@ -1659,7 +1791,7 @@ def integrations():
         settings.unlink()
         settings.symlink_to(bridges["codex"])
         call("install", "claude", code=1)
-        assert json.loads(bridges["codex"].read_text()) == {"extra":[42]}
+        assert json.loads(bridges["codex"].read_text()) == {"extra": [42]}
         print("detected integrations, safe config round trip, passive observations and isolation passed")
     finally:
         env.clear()
@@ -1671,10 +1803,14 @@ def hooks():
     log = project / "hook-output"
     script = project / "watch"
     slow = project / "slow"
+
     def write(file, body):
         file.write_text(f"#!{sys.executable}\n" + body)
         file.chmod(0o700)
-    write(script, """import os, sys, subprocess, json
+
+    write(
+        script,
+        """import os, sys, subprocess, json
 event = json.load(sys.stdin)
 assert set(event) == {'seq','at','event','id','turn','ref','schema_version'}
 assert os.environ['PAI_EVENT_SEQ'] == event['seq']
@@ -1683,7 +1819,8 @@ assert subprocess.run(['pai','send',event['id'],'recursive']).returncode == 1
 assert subprocess.run(['pai','read',event['ref']]).returncode == 0
 with open("hook-output", "a") as f:
     print(event["ref"], file=f)
-""")
+""",
+    )
     write(slow, "import time; time.sleep(8)")
     add = ("hook", "add", "turn.completed", "./watch")
     call(*add, sender=sid, code=1)
@@ -1698,7 +1835,7 @@ with open("hook-output", "a") as f:
             item = next(x for x in call("hook", "ls")["hooks"] if x["id"] == key)
             if item["state"] == expected and item["pending"] == "0":
                 return item
-            time.sleep(.025)
+            time.sleep(0.025)
         raise AssertionError(item)
 
     def forbidden(key, outcome, offset=0, pending=()):
@@ -1753,6 +1890,7 @@ with open("hook-output", "a") as f:
 def wait_graph():
     a, b, c, d = [new() for _ in range(4)]
     aa, bb, cc, dd = [send(s, "hold") for s in (a, b, c, d)]
+
     # Admit blockers in order on the actual IPC path. A second connection
     # behind each request serves as an accept barrier, without timing sleeps.
     def blocked(sender, *refs):
@@ -1764,8 +1902,14 @@ def wait_graph():
             sock.connect("pai.sock")
         finally:
             os.chdir(here)
-        request = dict(cmd="5/wait", cwd=str(project.resolve()), sender=sender,
-                       args=refs, timeout=8, limit=1)
+        request = {
+            "cmd": "5/wait",
+            "cwd": str(project.resolve()),
+            "sender": sender,
+            "args": refs,
+            "timeout": 8,
+            "limit": 1,
+        }
         sock.sendall(json.dumps(request).encode() + b"\n")
         call("ls")
         return sock
@@ -1816,33 +1960,54 @@ def launch_pressure():
     # eventually fails after reservation and before an agent can start.
     def narrow():
         resource.setrlimit(resource.RLIMIT_NOFILE, (40, 40))
-    subprocess.run([pai,"ls"],cwd=project,env={**env,"PAI_SESSION":""},preexec_fn=narrow,check=True,timeout=5)
+
+    subprocess.run(
+        [pai, "ls"], cwd=project, env={**env, "PAI_SESSION": ""}, preexec_fn=narrow, check=True, timeout=5
+    )
     for i in range(24):
-        args = ("new","--async","--key",str(i),"--prompt","go","--",sys.executable,agent)
-        p = subprocess.run([pai,"--json",*args],cwd=project,env={**env,"PAI_SESSION":""},
-                           capture_output=True,timeout=5)
+        args = ("new", "--async", "--key", str(i), "--prompt", "go", "--", sys.executable, agent)
+        p = subprocess.run(
+            [pai, "--json", *args],
+            cwd=project,
+            env={**env, "PAI_SESSION": ""},
+            capture_output=True,
+            timeout=5,
+        )
         receipt = json.loads(p.stdout)
         if p.returncode:
             assert p.returncode == 1 and receipt["error"]["code"] == "launch_failed", receipt
-            assert call(*args,code=1) == receipt
-            assert wait(receipt["ref"],5)["error"]["code"] == "launch_failed"
+            assert call(*args, code=1) == receipt
+            assert wait(receipt["ref"], 5)["error"]["code"] == "launch_failed"
             return
         wait(receipt["ref"])
     raise AssertionError("daemon did not reach descriptor limit")
 
 
 def automation():
-    commands, replies = [json.loads(subprocess.check_output([pai, "--schema", name]))
-                         for name in ("commands", "jsonl")]
-    conflicts = [
-        {"cmd":"new","harness":"agy","async":True},
-        dict(cmd="wait", refs=[""]),dict(cmd="wait", refs=["mini/id"]),dict(cmd="wait", refs=["--project"]),
-        dict(cmd="wait", children=True,project=True),dict(cmd="wait",refs=["abc"],commands=True,result=True),
-        *(dict(cmd="ls", summary=True, **{mode:True}) for mode in ("health","installed","harnesses","external")),
-        dict(cmd="ls",id="abc"),dict(cmd="ls",children=True,siblings=True),
-        {"cmd":"new","harness":"agy","from":"abc"},dict(cmd="new",harness="codex",fork="abc:1"),
+    commands, replies = [
+        json.loads(subprocess.check_output([pai, "--schema", name])) for name in ("commands", "jsonl")
     ]
-    for argv in (("ls","--children","--siblings"),("wait","--children","--project"),("wait","abc","--commands","--result")):
+    conflicts = [
+        {"cmd": "new", "harness": "agy", "async": True},
+        {"cmd": "wait", "refs": [""]},
+        {"cmd": "wait", "refs": ["mini/id"]},
+        {"cmd": "wait", "refs": ["--project"]},
+        {"cmd": "wait", "children": True, "project": True},
+        {"cmd": "wait", "refs": ["abc"], "commands": True, "result": True},
+        *(
+            dict(cmd="ls", summary=True, **{mode: True})
+            for mode in ("health", "installed", "harnesses", "external")
+        ),
+        {"cmd": "ls", "id": "abc"},
+        {"cmd": "ls", "children": True, "siblings": True},
+        {"cmd": "new", "harness": "agy", "from": "abc"},
+        {"cmd": "new", "harness": "codex", "fork": "abc:1"},
+    ]
+    for argv in (
+        ("ls", "--children", "--siblings"),
+        ("wait", "--children", "--project"),
+        ("wait", "abc", "--commands", "--result"),
+    ):
         call(*argv, code=2)
     assert not (state / "daemon.lock").exists()
     for schema_doc in (commands, replies):
@@ -1851,9 +2016,14 @@ def automation():
     responses = Draft202012Validator(replies)
     for bad in conflicts:
         assert not requests.is_valid(bad), bad
-    for bad in (dict(cmd="hook"), dict(cmd="read", id="x", limit=21),
-                dict(cmd="send", id="x"), dict(cmd="send", id="x", message="x", compact=True),
-                dict(cmd="ls", sender="x"), dict(cmd="read", project=True)):
+    for bad in (
+        {"cmd": "hook"},
+        {"cmd": "read", "id": "x", "limit": 21},
+        {"cmd": "send", "id": "x"},
+        {"cmd": "send", "id": "x", "message": "x", "compact": True},
+        {"cmd": "ls", "sender": "x"},
+        {"cmd": "read", "project": True},
+    ):
         assert not requests.is_valid(bad), bad
 
     def batch(rows, *, sender="", tail=b""):
@@ -1862,8 +2032,14 @@ def automation():
             if isinstance(row, dict) and code != 2:
                 requests.validate(row)
             wire.extend((row if isinstance(row, bytes) else json.dumps(row).encode()) + b"\n")
-        proc = subprocess.run([pai, "--jsonl"], cwd=project, env={**env,"PAI_SESSION":sender},
-                              input=wire+tail, capture_output=True, timeout=12)
+        proc = subprocess.run(
+            [pai, "--jsonl"],
+            cwd=project,
+            env={**env, "PAI_SESSION": sender},
+            input=wire + tail,
+            capture_output=True,
+            timeout=12,
+        )
         assert proc.returncode == 0, (proc.returncode, proc.stderr[:300])
         out = [json.loads(line) for line in proc.stdout.split(b"\n")[:-1]]
         if tail:
@@ -1873,86 +2049,132 @@ def automation():
             responses.validate(record)
             validator.validate(record["response"])
             assert record["exit_code"] == code, (str(row)[:150], str(record)[:300])
-            if isinstance(row, dict) and isinstance(row.get("tag",""),str):
-                assert row.get("tag","") == record["tag"]
+            if isinstance(row, dict) and isinstance(row.get("tag", ""), str):
+                assert row.get("tag", "") == record["tag"]
         return [item["response"] for item in out]
-    batch([(row,2) for row in conflicts])
+
+    batch([(row, 2) for row in conflicts])
     assert not (state / "daemon.lock").exists()
-    empty = {"total":0,"queued":0,"latest":{},"status":{}}
-    assert batch([(dict(cmd="ls",summary=True),0)])[0]["summary"] == empty
+    empty = {"total": 0, "queued": 0, "latest": {}, "status": {}}
+    assert batch([({"cmd": "ls", "summary": True}, 0)])[0]["summary"] == empty
     launch = [sys.executable, agent]
     # An indefinitely blocked initialize must not block admitting the
     # next job on this very same stream. No timing-based assertions.
-    slow = {"cmd":"new","argv":[*launch,"unopened"],"async":True,"key":"slow","prompt":"never run"}
-    quick = {**slow, "argv":launch, "key":"quick", "prompt":"go"}
-    waiting, running, replay = batch([(slow,0), (quick,0), (slow,0)])
+    slow = {"cmd": "new", "argv": [*launch, "unopened"], "async": True, "key": "slow", "prompt": "never run"}
+    quick = {**slow, "argv": launch, "key": "quick", "prompt": "go"}
+    waiting, running, replay = batch([(slow, 0), (quick, 0), (slow, 0)])
     assert waiting == replay and waiting["status"] == running["status"] == "accepted"
     assert "native" not in waiting and "model" not in waiting
-    assert call("wait",running["ref"],"--result","--timeout","3")["result"] == "echo go"
+    assert call("wait", running["ref"], "--result", "--timeout", "3")["result"] == "echo go"
     assert read(waiting["ref"])["status"] == "queued"
-    assert call("stop",waiting["ref"])["status"] == "cancelled"
-    assert wait(waiting["ref"],5)["status"] == "cancelled"
-    assert call("new","--key","quick","--prompt","go","--",*launch)["ref"] == running["ref"]
-    assert len(call("read",running["id"],"--limit","5")["turns"]) == 1
-    assert call("new","--async","--key","quick","--prompt","edited","--",*launch,code=2)["error"]["code"] == "key_conflict"
-    packet = call("new","--async","--from",running["ref"],"--",*launch)
+    assert call("stop", waiting["ref"])["status"] == "cancelled"
+    assert wait(waiting["ref"], 5)["status"] == "cancelled"
+    assert call("new", "--key", "quick", "--prompt", "go", "--", *launch)["ref"] == running["ref"]
+    assert len(call("read", running["id"], "--limit", "5")["turns"]) == 1
+    assert (
+        call("new", "--async", "--key", "quick", "--prompt", "edited", "--", *launch, code=2)["error"]["code"]
+        == "key_conflict"
+    )
+    packet = call("new", "--async", "--from", running["ref"], "--", *launch)
     assert read(packet["ref"])["ref"] == packet["ref"] and wait(packet["ref"])["status"] == "done"
-    bad = call("new","--async","--model","missing","--prompt","never","--",*launch,"options")
+    bad = call("new", "--async", "--model", "missing", "--prompt", "never", "--", *launch, "options")
     assert bad["status"] == "accepted"
-    assert wait(bad["ref"],5)["error"]["code"] == "model_unsupported"
-    assert not any(e["kind"]=="running" for e in call("read",bad["ref"],"--events")["events"])
-    stuck = batch([({**slow,"key":"stranded"},0)])[0]
+    assert wait(bad["ref"], 5)["error"]["code"] == "model_unsupported"
+    assert not any(e["kind"] == "running" for e in call("read", bad["ref"], "--events")["events"])
+    stuck = batch([({**slow, "key": "stranded"}, 0)])[0]
     kill()
-    assert wait(stuck["ref"],5)["status"] == "failed"
-    assert batch([({**slow,"key":"stranded"},0)])[0] == stuck
-    assert wait(waiting["ref"],5)["status"] == "cancelled"
-    (project/"unopened").unlink(missing_ok=True)
-    create = dict(cmd="new", argv=launch, name="one", prompt="hold", key="job", tag="held")
-    issue, held, other, receipt = batch([
-        (dict(cmd="new", harness="not-a-recipe", tag="missing"), 2), (create, 0),
-        (dict(cmd="new", argv=launch, name="two", prompt="ready"), 0), (create, 0)])
+    assert wait(stuck["ref"], 5)["status"] == "failed"
+    assert batch([({**slow, "key": "stranded"}, 0)])[0] == stuck
+    assert wait(waiting["ref"], 5)["status"] == "cancelled"
+    (project / "unopened").unlink(missing_ok=True)
+    create = {"cmd": "new", "argv": launch, "name": "one", "prompt": "hold", "key": "job", "tag": "held"}
+    issue, held, other, receipt = batch(
+        [
+            ({"cmd": "new", "harness": "not-a-recipe", "tag": "missing"}, 2),
+            (create, 0),
+            ({"cmd": "new", "argv": launch, "name": "two", "prompt": "ready"}, 0),
+            (create, 0),
+        ]
+    )
     assert issue["error"]["code"] == "harness_not_found" and held["ref"] == receipt["ref"]
     sid = held["id"]
     message = "--resume\n你好 $(false)"
-    send_one = dict(cmd="send", id="@one", key="k1", message=message, tag='quoted"\n')
-    rows = [(send_one, 0), (dict(cmd="send", id="@two", message="-", tag="two"), 0),
-            (dict(cmd="wait", refs=[held["ref"],other["ref"]], result=True, timeout=2), 0),
-            (dict(cmd="read", id="@one", progress=True), 0), (dict(cmd="stop", id=held["ref"]), 0),
-            (dict(cmd="wait", refs=[held["ref"]], timeout=2), 5), (send_one,0)]
+    send_one = {"cmd": "send", "id": "@one", "key": "k1", "message": message, "tag": 'quoted"\n'}
+    rows = [
+        (send_one, 0),
+        ({"cmd": "send", "id": "@two", "message": "-", "tag": "two"}, 0),
+        ({"cmd": "wait", "refs": [held["ref"], other["ref"]], "result": True, "timeout": 2}, 0),
+        ({"cmd": "read", "id": "@one", "progress": True}, 0),
+        ({"cmd": "stop", "id": held["ref"]}, 0),
+        ({"cmd": "wait", "refs": [held["ref"]], "timeout": 2}, 5),
+        (send_one, 0),
+    ]
     first, second, winner, active, _, _, duplicate = batch(rows)
     assert winner["result"] == "echo ready" and active["ref"] == held["ref"]
     assert duplicate["ref"] == first["ref"]
-    refs = [first["ref"],second["ref"]]
-    results = batch([(dict(cmd="wait", refs=[ref], result=True, timeout=2, tag=ref),0) for ref in refs])
-    assert [r["result"] for r in results] == ["echo "+message, "echo -"]
+    refs = [first["ref"], second["ref"]]
+    results = batch(
+        [({"cmd": "wait", "refs": [ref], "result": True, "timeout": 2, "tag": ref}, 0) for ref in refs]
+    )
+    assert [r["result"] for r in results] == ["echo " + message, "echo -"]
     # Bad rows cannot change the next command's authority, workspace or arguments.
-    invalid = [b"{", b'{"cmd":"ls"}{}', b'{"cmd":"ls","cmd":"ls"}', b'\xff', b"x"*262145,
-               dict(cmd="ls", cwd="/"), dict(cmd="ls", sender=sid), dict(cmd="ls", tag=1),
-               dict(cmd="send", id=sid, message="x\0x"), dict(cmd="send", id="mini/"+sid, message="x"),
-               dict(cmd="wait", refs=["--project"]), dict(cmd="read", id="@one", events=True, limit=51),
-               dict(cmd="stop", id="@one", prune=2**64),dict(cmd="read", id="@one", limit=2**64+1),
-               dict(cmd="new", harness="--", argv=launch), dict(cmd="new", argv=["./missing"]),
-               dict(cmd="hook"), dict(cmd="install"), dict(cmd="send", id=sid, message="x", compact=True)]
-    end = batch([(row,2) for row in invalid] + [
-        (dict(cmd="read", id="absent"),3), (dict(cmd="read", project=True, grep="你好"),0),
-        (dict(cmd="read", id="@two", events=True, limit=1),0), (dict(cmd="ls", installed=True),0)],
-        tail=json.dumps(dict(cmd="send", id=sid, message="truncated")).encode())
+    invalid = [
+        b"{",
+        b'{"cmd":"ls"}{}',
+        b'{"cmd":"ls","cmd":"ls"}',
+        b"\xff",
+        b"x" * 262145,
+        {"cmd": "ls", "cwd": "/"},
+        {"cmd": "ls", "sender": sid},
+        {"cmd": "ls", "tag": 1},
+        {"cmd": "send", "id": sid, "message": "x\0x"},
+        {"cmd": "send", "id": "mini/" + sid, "message": "x"},
+        {"cmd": "wait", "refs": ["--project"]},
+        {"cmd": "read", "id": "@one", "events": True, "limit": 51},
+        {"cmd": "stop", "id": "@one", "prune": 2**64},
+        {"cmd": "read", "id": "@one", "limit": 2**64 + 1},
+        {"cmd": "new", "harness": "--", "argv": launch},
+        {"cmd": "new", "argv": ["./missing"]},
+        {"cmd": "hook"},
+        {"cmd": "install"},
+        {"cmd": "send", "id": sid, "message": "x", "compact": True},
+    ]
+    end = batch(
+        [(row, 2) for row in invalid]
+        + [
+            ({"cmd": "read", "id": "absent"}, 3),
+            ({"cmd": "read", "project": True, "grep": "你好"}, 0),
+            ({"cmd": "read", "id": "@two", "events": True, "limit": 1}, 0),
+            ({"cmd": "ls", "installed": True}, 0),
+        ],
+        tail=json.dumps({"cmd": "send", "id": sid, "message": "truncated"}).encode(),
+    )
     assert end[-3]["matches"][0]["ref"] == first["ref"] and len(end[-2]["events"]) == 1
     assert read(sid)["ref"] == first["ref"]
-    child = batch([(dict(cmd="new",argv=launch,prompt="child"),0)],sender=sid)[0]
+    child = batch([({"cmd": "new", "argv": launch, "prompt": "child"}, 0)], sender=sid)[0]
     assert child["parent"] == sid
     wait(child["ref"])
-    batch([(dict(cmd="ls"),3)], sender="outside")
+    batch([({"cmd": "ls"}, 3)], sender="outside")
     # Repeated lines must not retain file descriptors or lose framing.
-    batch([(dict(cmd="read", id="@two", progress=True, tag=str(i)),0) for i in range(300)])
-    p = subprocess.run([pai, "--jsonl"], cwd=project, env={**env,"PAI_HOOK":"1"},
-                       input=b'{"cmd":"ls"}\n', capture_output=True, timeout=5)
+    batch([({"cmd": "read", "id": "@two", "progress": True, "tag": str(i)}, 0) for i in range(300)])
+    p = subprocess.run(
+        [pai, "--jsonl"],
+        cwd=project,
+        env={**env, "PAI_HOOK": "1"},
+        input=b'{"cmd":"ls"}\n',
+        capture_output=True,
+        timeout=5,
+    )
     assert p.returncode == 1
-    with subprocess.Popen([pai,"--jsonl"],cwd=project,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as pr:
+    with subprocess.Popen(
+        [pai, "--jsonl"], cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as pr:
+
         def live():
             pr.stdin.write(b'{"cmd":"ls"}\n')
             pr.stdin.flush()
             return json.loads(pr.stdout.readline())
+
         assert live()["exit_code"] == 0
         # An auto-started daemon must be reaped even while the stream stays open.
         kill()
@@ -1982,7 +2204,7 @@ def automation():
 def inspection():
     program = ("--", sys.executable, agent)
     args = ("new", "--name", "review", "--key", "first", "--prompt", "-")
-    text = "🙃"*100 + "needle" + "派"*100
+    text = "🙃" * 100 + "needle" + "派" * 100
     opened = call(*args, *program, stdin=text)
     sid, first = opened["id"], opened["ref"]
     assert wait(first)["status"] == "done"
@@ -1990,7 +2212,7 @@ def inspection():
     assert call(*args, *program, stdin="different", code=2)["error"]["code"] == "key_conflict"
     for flags in (("--from", first), ("--prompt", "again"), ("--fork", sid)):
         call("new", "--prompt", "test", *flags, *program, code=2)
-    for invalid in ("", "/unsafe", "a"*65537, "a\0b"):
+    for invalid in ("", "/unsafe", "a" * 65537, "a\0b"):
         call("new", "--prompt", "-", *program, stdin=invalid, code=2)
     assert len(call("read", sid, "--limit", "20")["turns"]) == 1
     for target in (sid, first, "@review"):
@@ -1999,11 +2221,20 @@ def inspection():
         assert call("read", target, "--events", "--limit", "1")["events"] == page[:1]
         assert call("read", target, "--limit", "50", "--events")["events"] == page
     # A pre-limit remote CLI always sends 1 for the default page.
-    request = dict(cmd="read", cwd=str(project.resolve()), id=sid, mode="--events", limit=1)
-    legacy = subprocess.check_output([pai,"--remote-v1"], env=env, cwd=project, input=json.dumps(request).encode())
-    assert json.loads(legacy)["events"] == call("read",sid,"--events")["events"]
-    for bad in (("--events","--limit","51"), ("--limit","21"), ("--grep",""), ("--grep","x"*257),
-                ("--grep","a","--before","0"), ("--before","1"), ("--progress","--limit","1")):
+    request = {"cmd": "read", "cwd": str(project.resolve()), "id": sid, "mode": "--events", "limit": 1}
+    legacy = subprocess.check_output(
+        [pai, "--remote-v1"], env=env, cwd=project, input=json.dumps(request).encode()
+    )
+    assert json.loads(legacy)["events"] == call("read", sid, "--events")["events"]
+    for bad in (
+        ("--events", "--limit", "51"),
+        ("--limit", "21"),
+        ("--grep", ""),
+        ("--grep", "x" * 257),
+        ("--grep", "a", "--before", "0"),
+        ("--before", "1"),
+        ("--progress", "--limit", "1"),
+    ):
         call("read", sid, *bad, code=2)
     call("read", "--project", code=2)
     call("read", first, "--grep", "needle", code=2)
@@ -2021,7 +2252,7 @@ def inspection():
     page = call("read", "--project", "--grep", "needle", "--limit", "1")
     assert page["matches"][0]["ref"] == second and page["truncated"]
     next_page = call("read", "--project", "--grep", "needle", "--before", page["before"])
-    match, = next_page["matches"]
+    (match,) = next_page["matches"]
     assert not next_page["truncated"] and match["ref"] == first and match["offset_bytes"] == 400
     assert match["truncated"] and "needle" in match["excerpt"] and match["field"] == "prompt"
     assert call("read", "@review", "--grep", "echo")["matches"][0]["field"] == "result"
@@ -2034,7 +2265,9 @@ def inspection():
     blocker = wait(queued, 6)
     assert blocker["ref"] == held and blocker["requested_ref"] == queued and blocker["ticket"] == ticket
     summary = call("ls", "--summary")["summary"]
-    assert summary["queued"] == 1 and summary["latest"]["queued"] == 1 and summary["status"]["permission"] == 1
+    assert (
+        summary["queued"] == 1 and summary["latest"]["queued"] == 1 and summary["status"]["permission"] == 1
+    )
     assert live["progress"]["ticket"] == ticket and live["queued"] == "1"
     assert call("read", queued, "--progress")["progress"]["status"] == "queued"
     call("stop", held)
@@ -2049,8 +2282,13 @@ def inspection():
     assert call(*args, *program, stdin=text)["ref"] == first
     valid = call("new", "--key", "guard", "--prompt", "once", *program)
     wait(valid["ref"])
-    invalid_envelope(cmd="6/new", key="guard", driver="acp", args=list(program[1:]),
-                     name="prompt:" + hashlib.sha256(b"once").hexdigest())
+    invalid_envelope(
+        cmd="6/new",
+        key="guard",
+        driver="acp",
+        args=list(program[1:]),
+        name="prompt:" + hashlib.sha256(b"once").hexdigest(),
+    )
     bad = ("new", "--key", "failed", "--prompt", "once", *program, "wrong")
     failed = call(*bad, code=1)
     assert wait(failed["ref"], 5)["status"] == "failed"
@@ -2065,35 +2303,39 @@ def inspection():
         page = call(*query)
         assert page["scanned"] == 3 and page["truncated"] and not page["matches"]
         assert call(*query, "--before", page["before"])["matches"][0]["ref"] == older
-    for mode in ("usage","v2-usage"):
+    for mode in ("usage", "v2-usage"):
         worker = new(mode)
-        sample = call("read",worker,"--context")
-        assert sample["context"] == {"tokens":6 if mode=="usage" else 3,"window":4096}, sample
-        ref = send(worker,"sample")
+        sample = call("read", worker, "--context")
+        assert sample["context"] == {"tokens": 6 if mode == "usage" else 3, "window": 4096}, sample
+        ref = send(worker, "sample")
         wait(ref)
-        sample = call("read",worker,"--context")
+        sample = call("read", worker, "--context")
         assert sample["turn"] == ref.split(":")[1]
-        assert sample["context"] == {"tokens":20 if mode=="usage" else 12,"window":4096}
-        assert sample["session_cost"] == ({"amount":2,"currency":"credits"} if mode=="usage" else {"amount":0.25,"currency":"USD"})
-        assert "PRIVATE" not in json.dumps(call("read",worker,"--events"))
-        stats = call("read",ref,"--progress")["progress"]
-        assert stats["usage"] is None and stats["context"] == sample["context"] and "session_cost" not in stats
-        assert call("read",worker,"--capabilities")["context_usage"] == "reported"
+        assert sample["context"] == {"tokens": 20 if mode == "usage" else 12, "window": 4096}
+        assert sample["session_cost"] == (
+            {"amount": 2, "currency": "credits"} if mode == "usage" else {"amount": 0.25, "currency": "USD"}
+        )
+        assert "PRIVATE" not in json.dumps(call("read", worker, "--events"))
+        stats = call("read", ref, "--progress")["progress"]
+        assert (
+            stats["usage"] is None and stats["context"] == sample["context"] and "session_cost" not in stats
+        )
+        assert call("read", worker, "--capabilities")["context_usage"] == "reported"
         if mode == "v2-usage":
-            wait(send(worker,"clear"))
-            sample = call("read",worker,"--context")
+            wait(send(worker, "clear"))
+            sample = call("read", worker, "--context")
             assert sample["context"] is None and sample["session_cost"] is None, sample
-            assert call("read",worker,"--capabilities")["context_usage"] == "unknown"
+            assert call("read", worker, "--capabilities")["context_usage"] == "unknown"
         else:
-            call("stop",worker,"--close")
-            call("send",worker,"--resume")
-            assert call("read",worker,"--context")["context"]["tokens"] == 20
+            call("stop", worker, "--close")
+            call("send", worker, "--resume")
+            assert call("read", worker, "--context")["context"]["tokens"] == 20
     print("atomic first turns, event limits, progress and scoped literal search passed")
 
 
 def coordination():
     state.mkdir(mode=0o700)
-    (state/"limits.json").write_text('{"max_depth":1,"descendants":2}')
+    (state / "limits.json").write_text('{"max_depth":1,"descendants":2}')
     parent = new("", "--name", "lead", "--objective", "split review")
     args = ("--name", "review", "--key", "first", "--parent", "@lead")
     a = new("", *args)
@@ -2103,8 +2345,10 @@ def coordination():
     assert {s["id"] for s in call("ls", "--children", sender=parent)["sessions"]} == {a, b}
     assert [s["id"] for s in call("ls", "--siblings", sender=b)["sessions"]] == [a]
     for flags, reason, code in [
-        (("--parent", "@lead"), "delegation_limit", 1), (("--parent", b), "delegation_limit", 1),
-        (("--name", "lead"), "name_conflict", 2)]:
+        (("--parent", "@lead"), "delegation_limit", 1),
+        (("--parent", b), "delegation_limit", 1),
+        (("--name", "lead"), "name_conflict", 2),
+    ]:
         assert call("new", *flags, "--", sys.executable, agent, code=code)["error"]["code"] == reason
     call("new", "--parent", parent, "--", sys.executable, agent, sender=b, code=1)
     call("read", "@lead", cwd=root, code=3)
@@ -2113,12 +2357,16 @@ def coordination():
     blocked = send(b, "permission")
     wait(blocked, 6)
     assert call("ls", "--children", "@lead", "--summary")["summary"] == {
-        "total":2, "queued":0, "status":{"running":1,"permission":1}, "latest":{"running":2}}
-    assert call("ls", "--summary", "--siblings", sender=b)["summary"]["status"] == {"running":1}
+        "total": 2,
+        "queued": 0,
+        "status": {"running": 1, "permission": 1},
+        "latest": {"running": 2},
+    }
+    assert call("ls", "--summary", "--siblings", sender=b)["summary"]["status"] == {"running": 1}
     assert call("ls", "--summary", "--siblings", "@lead")["summary"]["total"] == 0
     assert call("ls", "--summary", cwd=root)["summary"]["total"] == 0
-    call("ls","--children","@lead","--summary",cwd=root,code=3)
-    event, = call("wait", "--children", "--event", "blocked", "--timeout", "2", sender=parent)["events"]
+    call("ls", "--children", "@lead", "--summary", cwd=root, code=3)
+    (event,) = call("wait", "--children", "--event", "blocked", "--timeout", "2", sender=parent)["events"]
     assert event["id"] == b and event["event"] == "permission.requested"
     call("stop", blocked)
     wait(blocked, 5)
@@ -2126,7 +2374,7 @@ def coordination():
     live = send(b, "hold")
     with ThreadPoolExecutor(2) as pool:
         pending = pool.submit(call, "wait", live, "--timeout", "4", sender=a, code=5)
-        time.sleep(.15)
+        time.sleep(0.15)
         assert call("wait", held, "--timeout", "2", sender=b, code=1)["error"]["code"] == "wait_cycle"
         call("stop", live)
         pending.result()
@@ -2142,14 +2390,26 @@ def coordination():
     call("send", a, "--resume")
     wait(send(a, "finish"))
     call("stop", a, "--close")
-    settled = call("wait", "@lead", "--event", "children.settled", "--after", settled["cursor"], "--timeout", "3")
+    settled = call(
+        "wait", "@lead", "--event", "children.settled", "--after", settled["cursor"], "--timeout", "3"
+    )
     call("send", a, "--wake", "review", code=2)
     wake = ("send", "@review", "--key", "once", "--wake", "review")
     ref = call(*wake, sender=b)["ref"]
     assert wait(ref)["status"] == "done" and read(ref)["sender"] == b
     assert call(*wake, sender=b)["ref"] == ref
     assert call("wait", "--project", "--event", "session.resumed", "--timeout", "2")["events"][0]["id"] == a
-    args = ("wait", "@lead", "--children", "--event", "completed", "--after", settled["cursor"], "--timeout", "3")
+    args = (
+        "wait",
+        "@lead",
+        "--children",
+        "--event",
+        "completed",
+        "--after",
+        settled["cursor"],
+        "--timeout",
+        "3",
+    )
     page = call(*args)
     assert [e["id"] for e in page["events"]] == [a]
     kill()

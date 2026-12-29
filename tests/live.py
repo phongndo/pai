@@ -1,12 +1,13 @@
 """Opt-in conformance test for real, locally installed harnesses. No auto-approval."""
+
 import argparse
 import json
 import os
-from pathlib import Path
 import secrets
 import signal
 import subprocess
 import tempfile
+from pathlib import Path
 
 
 def classify(data):
@@ -29,8 +30,9 @@ def check(exe, launch, prompt, model, effort, custom=None):
         env = dict(os.environ, PAI_HOME=str(state), PAI_SESSION="", PAI_PARENT="")
 
         def call(*args):
-            p = subprocess.run([exe, "--json", *args], cwd=project, env=env, text=True,
-                               capture_output=True, timeout=75)
+            p = subprocess.run(
+                [exe, "--json", *args], cwd=project, env=env, text=True, capture_output=True, timeout=75
+            )
             data = json.loads(p.stdout)
             if p.returncode not in (0, 6):
                 classify(data)
@@ -52,7 +54,9 @@ def check(exe, launch, prompt, model, effort, custom=None):
                 return "permission" if code == 6 else "timeout"
             turn = call("read", ref)[1]["turns"][0]
             assert turn["ref"] == ref and turn["status"] == done["status"]
-            terminal = next(e for e in call("read", ref, "--events")[1]["events"] if e["type"] == "completion")
+            terminal = next(
+                e for e in call("read", ref, "--events")[1]["events"] if e["type"] == "completion"
+            )
             assert terminal["type"] == "completion" and terminal["data"]["status"] == done["status"]
             if code:
                 assert classify(turn) == classify(done)
@@ -77,7 +81,10 @@ def check(exe, launch, prompt, model, effort, custom=None):
                 assert caps["protocol"] in (1, 2)
             else:
                 assert caps["protocol"] is None
-            assert caps["permissions"] == ("native_policy" if caps["driver"] == "pi" else "operator_once") and caps["cancel"] == "supported"
+            assert (
+                caps["permissions"] == ("native_policy" if caps["driver"] == "pi" else "operator_once")
+                and caps["cancel"] == "supported"
+            )
             assert (caps["resume"] == "supported") == (created["can_load"] == "1")
             report.update({k: caps[k] for k in ("driver", "protocol", "model_selection", "effort_selection")})
             config = call("read", sid, "--config")[1]
@@ -111,8 +118,7 @@ def check(exe, launch, prompt, model, effort, custom=None):
                     report["load"] = classify(loaded)
                 elif loaded["native"] != created["native"]:
                     report["load"] = "ID changed"
-                elif ((model and loaded.get("model") != model) or
-                      (effort and loaded.get("effort") != effort)):
+                elif (model and loaded.get("model") != model) or (effort and loaded.get("effort") != effort):
                     report["load"] = "settings changed"
                     call("stop", sid, "--close")
                 else:
@@ -137,7 +143,9 @@ def check(exe, launch, prompt, model, effort, custom=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prompt", action="store_true", help="send up to two real, potentially billable prompts")
+    parser.add_argument(
+        "--prompt", action="store_true", help="send up to two real, potentially billable prompts"
+    )
     parser.add_argument("--driver", choices=["native", "acp"], help="require one driver family")
     parser.add_argument("--model")
     parser.add_argument("--effort")
@@ -158,8 +166,12 @@ if __name__ == "__main__":
         launch = [name, "--driver", args.driver] if args.driver else [name]
         result = check(exe, launch, args.prompt, args.model, args.effort, custom.get(name))
         print(json.dumps(result), flush=True)
-        failed |= (result.get("new") != "ok" or "error" in result or "close" in result or
-                   result.get("load") not in ("ok", "unsupported") or
-                   (args.prompt and result.get("prompt") != "ok") or
-                   result.get("recall", "ok") != "ok")
+        failed |= (
+            result.get("new") != "ok"
+            or "error" in result
+            or "close" in result
+            or result.get("load") not in ("ok", "unsupported")
+            or (args.prompt and result.get("prompt") != "ok")
+            or result.get("recall", "ok") != "ok"
+        )
     raise SystemExit(int(failed))
