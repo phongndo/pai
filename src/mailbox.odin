@@ -72,16 +72,11 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 	case "--context":
 		if r.turn != "" {fail(c, "--context takes a session ID", 2); return}
 		report, sample := last_context(r.id)
-		view: Val
-		if (sample["window"].(i64) or_else 0) > 0 {view = Obj {
-				"tokens" = sample["tokens"],
-				"window" = sample["window"],
-			}}
 		reply(
 			c,
 			Obj {
 				"id" = r.id,
-				"context" = view,
+				"context" = context_view(sample),
 				"session_cost" = sample["cost"],
 				"turn" = report["turn"],
 				"seq" = report["seq"],
@@ -222,6 +217,9 @@ wake :: proc(c: ^Client, immediate := false) {
 					"ticket" = pending["ticket"],
 					"ref"    = cat(id, ":", pending["turn"]),
 				}
+				// A queued follow-up may depend on an earlier blocked turn.
+				// Preserve the caller's exact target for wait-any bookkeeping.
+				if pending["turn"] != turn {blocker["requested_ref"] = ref}
 				if pending["kind"] == "question" {
 					if state.operator {blocker["questions"] = question_list(agent(id).driver, obj(request))}
 				} else {blocker["permission"] = permission_info(obj(request))}

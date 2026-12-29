@@ -115,6 +115,8 @@ A waits for B or C      B waits for A      C waits for A or D → allowed if D c
 
 [The check](src/coordination.odin) pins the caller's active turn and up to
 64 exact target receipts. A queued target depends on its current FIFO head.
+If that head needs a decision, `ref` identifies the ticket's turn and
+`requested_ref` preserves the original target. Neither receipt is consumed.
 Remove each wait with at least one independent exit. When a turn has no
 remaining waits, it becomes an exit for others. Reject a new wait if its
 caller remains blocked. Old waits cannot bind to the caller's next turn.

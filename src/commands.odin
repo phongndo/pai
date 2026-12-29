@@ -102,6 +102,7 @@ command_fields := [?]struct {
 		"ls",
 		{
 			{"health", .flag},
+			{"summary", .flag},
 			{"installed", .flag},
 			{"harnesses", .flag},
 			{"external", .flag},
@@ -254,6 +255,8 @@ command_schema :: proc() -> Obj {
 				"anyOf" = Arr{present("children"), present("siblings")},
 			}
 			rule["allOf"] = Arr {
+				exclusive("summary", "health", "external", "installed"),
+				exclusive("summary", "harnesses"),
 				exclusive("health", "children", "siblings", "external", "installed"),
 				exclusive("health", "children", "siblings", "external", "harnesses"),
 			}

@@ -34,6 +34,7 @@ REMOTE_ENTRY := [Wire]string {
 // Choose the oldest peer that can express the request. Use the same
 // negotiation for the optional remote hop and for local IPC.
 prepare_wire :: proc(r: ^Request) -> Wire {
+	if r.cmd == "ls" && r.mode == "--summary" {return .Dispatch}
 	if r.cmd == "new" {
 		if r.mode == "--async" {return .Dispatch}
 		if r.message != "" {return .Inspect}

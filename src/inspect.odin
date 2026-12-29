@@ -90,7 +90,16 @@ usage_report :: proc(id, turn: string) -> Val {
 	)
 	if len(rows) == 0 {return nil}
 	latest := obj(decode(rows[0]["data"]))
-	if str(latest["scope"]) != "message" {return latest}
+	switch str(latest["scope"]) {
+	case "thread", "turn":
+		if (latest["input_tokens"].(i64) or_else -1) < 0 ||
+		   (latest["output_tokens"].(i64) or_else -1) < 0 {return nil}
+		return latest
+	case "message":
+	// Sum complete message reports below.
+	case:
+		return nil
+	}
 	if len(rows) > 256 {return Obj{"scope" = "message", "truncated" = true}}
 	input, output := i64(0), i64(0)
 	for row in rows {
@@ -147,6 +156,22 @@ turn_progress :: proc(id, turn: string) -> Obj {
 	p["prompt_bytes"] = i64(num(t["prompt_bytes"]))
 	p["result_bytes"] = i64(num(t["result_bytes"]))
 	p["usage"] = usage_report(id, turn)
+	calls := one(
+		"select count(*) n from events where id=? and turn=? and kind='tool_call'",
+		id,
+		turn,
+	)
+	p["tool_calls"] = i64(num(calls["n"]))
+	report := one(
+		`select data from events indexed by turn_signals where ` +
+		NON_TOOL +
+		` and id=? and turn=? and kind='context' order by seq desc limit 1`,
+		id,
+		turn,
+	)
+	if report != nil {
+		if view := context_view(obj(decode(report["data"]))); view != nil {p["context"] = view}
+	}
 	last := one(
 		"select seq,kind,at from events where id=? and turn=? order by seq desc limit 1",
 		id,
@@ -186,6 +211,9 @@ turn_progress :: proc(id, turn: string) -> Obj {
 		t["status"],
 	)
 	end := now
+	if t["status"] == "cancelling" && times["ended"] != "" {
+		p["cancelling_seconds"] = i64(max(0, now - num(times["ended"])))
+	}
 	if t["status"] != "running" && t["status"] != "queued" && t["status"] != "cancelling" {
 		if times["ended"] == "" {return p}
 		end = num(times["ended"])

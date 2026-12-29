@@ -209,6 +209,11 @@ acp_sample :: proc(u: Obj, version: int) -> Obj {
 	return sample
 }
 
+context_view :: proc(sample: Obj) -> Val {
+	if (sample["window"].(i64) or_else 0) <= 0 {return nil}
+	return Obj{"tokens" = sample["tokens"], "window" = sample["window"]}
+}
+
 last_context :: proc(id: string) -> (Row, Obj) {
 	report := one(
 		"select seq,turn,data,at from events where id=? and kind='context' order by seq desc limit 1",

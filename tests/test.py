@@ -338,6 +338,7 @@ sys.exit(run.returncode)
         child = call("new", "--parent", sid, "--from", ref, "agy")
         wait(child["ref"])
         assert child["parent"] == sid and call("ls", "--children", sid)["sessions"][0]["id"] == child["id"]
+        assert call("ls", "--children", sid, "--summary")["summary"]["total"] == 1
         call("stop", child["id"], "--close")
         queued_first = call(*prefix,"new","agy","--async","--prompt","remote")
         assert queued_first["status"] == "accepted" and queued_first["ref"].startswith(queued_first["id"] + ":")
@@ -412,6 +413,7 @@ pai --json wait "$ref" --timeout 5
 pai --json read "$ref"
 [[ $(pai read "$ref") == *'echo line 1'* ]]
 [[ $(pai ls) == *$sid* ]]
+[[ $(pai --json ls --summary) == *'"total":1'* ]]
 if pai --json send; then exit 10; else [[ $? == 2 ]]; fi
 if pai read unknown; then exit 11; else [[ $? == 3 ]]; fi
 held=$(pai send "$sid" hold)
@@ -985,6 +987,7 @@ def run():
     abandoned = send(stubborn, "ignore-cancel")
     call("stop", abandoned)
     assert call("read", stubborn)["status"] == "cancelling"
+    assert call("read", abandoned, "--progress")["progress"]["cancelling_seconds"] >= 0
     call("stop", abandoned, code=3)
     assert call("wait", abandoned, "--timeout", "9", code=5)["status"] == "uncertain"
     assert read(abandoned)["reason"] == "harness deadline expired"
@@ -1053,6 +1056,7 @@ def run():
     burst = send(new(), "burst")
     wait(burst)
     assert read(burst)["result"] == "burst done"
+    assert call("read", burst, "--progress")["progress"]["tool_calls"] == 1
     mailbox = burst.split(":")[0]
     first = call("wait", mailbox, "--after", "0", "--timeout", "1")
     second = call("wait", mailbox, "--after", first["cursor"], "--timeout", "1")
@@ -1819,6 +1823,7 @@ def automation():
         {"cmd":"new","harness":"agy","async":True},
         dict(cmd="wait", refs=[""]),dict(cmd="wait", refs=["mini/id"]),dict(cmd="wait", refs=["--project"]),
         dict(cmd="wait", children=True,project=True),dict(cmd="wait",refs=["abc"],commands=True,result=True),
+        *(dict(cmd="ls", summary=True, **{mode:True}) for mode in ("health","installed","harnesses","external")),
         dict(cmd="ls",id="abc"),dict(cmd="ls",children=True,siblings=True),
         {"cmd":"new","harness":"agy","from":"abc"},dict(cmd="new",harness="codex",fork="abc:1"),
     ]
@@ -1859,6 +1864,8 @@ def automation():
         return [item["response"] for item in out]
     batch([(row,2) for row in conflicts])
     assert not (state / "daemon.lock").exists()
+    empty = {"total":0,"queued":0,"latest":{},"status":{}}
+    assert batch([(dict(cmd="ls",summary=True),0)])[0]["summary"] == empty
     launch = [sys.executable, agent]
     # An indefinitely blocked initialize must not block admitting the
     # next job on this very same stream. No timing-based assertions.
@@ -2009,6 +2016,10 @@ def inspection():
     ticket = wait(held, 6)["ticket"]
     live = call("read", sid, "--progress")
     assert live["ref"] == held and live["progress"]["blocked_on"] == "permission"
+    blocker = wait(queued, 6)
+    assert blocker["ref"] == held and blocker["requested_ref"] == queued and blocker["ticket"] == ticket
+    summary = call("ls", "--summary")["summary"]
+    assert summary["queued"] == 1 and summary["latest"]["queued"] == 1 and summary["status"]["permission"] == 1
     assert live["progress"]["ticket"] == ticket and live["queued"] == "1"
     assert call("read", queued, "--progress")["progress"]["status"] == "queued"
     call("stop", held)
@@ -2050,7 +2061,8 @@ def inspection():
         assert sample["context"] == {"tokens":20 if mode=="usage" else 12,"window":4096}
         assert sample["session_cost"] == ({"amount":2,"currency":"credits"} if mode=="usage" else {"amount":0.25,"currency":"USD"})
         assert "PRIVATE" not in json.dumps(call("read",worker,"--events"))
-        assert call("read",ref,"--progress")["progress"]["usage"] is None
+        stats = call("read",ref,"--progress")["progress"]
+        assert stats["usage"] is None and stats["context"] == sample["context"] and "session_cost" not in stats
         assert call("read",worker,"--capabilities")["context_usage"] == "reported"
         if mode == "v2-usage":
             wait(send(worker,"clear"))
@@ -2085,6 +2097,12 @@ def coordination():
     held = send("@review", "hold")
     blocked = send(b, "permission")
     wait(blocked, 6)
+    assert call("ls", "--children", "@lead", "--summary")["summary"] == {
+        "total":2, "queued":0, "status":{"running":1,"permission":1}, "latest":{"running":2}}
+    assert call("ls", "--summary", "--siblings", sender=b)["summary"]["status"] == {"running":1}
+    assert call("ls", "--summary", "--siblings", "@lead")["summary"]["total"] == 0
+    assert call("ls", "--summary", cwd=root)["summary"]["total"] == 0
+    call("ls","--children","@lead","--summary",cwd=root,code=3)
     event, = call("wait", "--children", "--event", "blocked", "--timeout", "2", sender=parent)["events"]
     assert event["id"] == b and event["event"] == "permission.requested"
     call("stop", blocked)

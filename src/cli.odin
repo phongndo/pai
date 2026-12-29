@@ -34,6 +34,7 @@ HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the cur
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   stop ID --prune KEEP             prune older settled turns after closing
   ls [--health]                    list sessions or check workers and limits
+  ls [--children ID | --siblings ID] --summary    count states and latest outcomes
   ls --external                    native sessions last observed here
   ls --children [ID] | --siblings [ID]  use @name in place of IDs
   ls --harnesses [--installed]      show known launch commands
@@ -189,12 +190,17 @@ parse :: proc(
 				harness = flag
 			}
 		case "ls":
+			if flag == "--summary" && r.mode == "" && r.scope != "--external" {
+				r.mode = flag
+				continue
+			}
 			if r.scope != "" {return {}, "unexpected scope argument", false}
 			switch flag {
 			case "--external":
 				if r.mode != "" {return {}, "choose one list scope", false}; r.scope = flag
 			case "--children", "--siblings":
-				if r.mode != "" {return {}, "choose one list scope", false}
+				if r.mode != "" &&
+				   r.mode != "--summary" {return {}, "choose one list scope", false}
 				r.scope = flag
 				r.id = sender
 				if len(a) > 0 && !strings.has_prefix(a[0], "-") {
@@ -205,12 +211,10 @@ parse :: proc(
 			case "--health":
 				if r.mode != "" {return {}, "use --health on its own", false}
 				r.mode = flag
-			case "--harnesses":
-				if r.mode == "--health" {return {}, "use --health on its own", false}
-				if r.mode == "" {r.mode = flag}
-			case "--installed":
-				if r.mode == "--health" {return {}, "use --health on its own", false}
-				r.mode = flag
+			case "--harnesses", "--installed":
+				if r.mode != "" &&
+				   !discovering_harnesses(r) {return {}, "choose one list mode", false}
+				if r.mode == "" || flag == "--installed" {r.mode = flag}
 			case:
 				return {}, "unknown ls option", false
 			}
@@ -378,6 +382,10 @@ parse :: proc(
 	return r, "", true
 }
 
+discovering_harnesses :: proc(r: Request) -> bool {
+	return r.cmd == "ls" && (r.mode == "--harnesses" || r.mode == "--installed")
+}
+
 render_command :: proc(r: Request) -> string {
 	if r.cmd == "new" && (r.message != "" || r.mode == "--async") {return "prompt"}
 	return r.cmd
@@ -421,6 +429,16 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 			fmt.sbprintln(&out, str(data["ref"]), str(data["status"]), str(data["reason"]))
 		}
 	case "ls":
+		if "summary" in data {
+			s := obj(data["summary"])
+			fmt.sbprintln(&out, s["total"].(i64), "sessions,", s["queued"].(i64), "queued")
+			for label in ([]string{"status", "latest"}) {
+				fmt.sbprint(&out, label)
+				for k, v in obj(s[label]) {fmt.sbprintf(&out, " %s=%d", k, v.(i64))}
+				fmt.sbprintln(&out)
+			}
+			return strings.to_string(out)
+		}
 		if "harnesses" in data {
 			for item in arr(data["harnesses"]) {
 				h := obj(item)
@@ -501,7 +519,7 @@ invoke :: proc(request: Request) -> (int, string) {
 		r.environment = os.environ(context.allocator) or_else nil
 		if r.environment == nil {return client_error("unable to read process environment")}
 	}
-	if r.cmd == "ls" && r.mode != "" && r.mode != "--health" {
+	if discovering_harnesses(r) {
 		return list_harnesses(r.mode == "--installed")
 	}
 	return call_daemon(r)

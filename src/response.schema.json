@@ -14,6 +14,7 @@
     "status": {"type": "string"},
     "ticket": {"$ref": "#/$defs/seq"},
     "ref": {"type": "string"},
+    "requested_ref":{"$ref":"#/$defs/ref"},
     "result": {"type": "string"},
     "native": {"type": "string"},
     "driver": {"$ref": "#/$defs/driver"},
@@ -25,10 +26,16 @@
     "refs": {"type": "array","items": {"$ref": "#/$defs/ref"},"maxItems": 256},
     "truncated": {"type": "boolean"},
     "cursor": {"$ref": "#/$defs/seq"},
+    "summary":{"type":"object","required":["total","queued","status","latest"],"properties":{
+      "total":{"type":"integer","minimum":0},"queued":{"type":"integer","minimum":0},
+      "status":{"$ref":"#/$defs/counts"},"latest":{"$ref":"#/$defs/counts"}
+    }},
     "sessions": {"type": "array","items": {"$ref": "#/$defs/session"}},
     "turns": {"type": "array","items": {"$ref": "#/$defs/turn"},"maxItems": 20},
     "progress": {"type":["object","null"],"required":["status","usage","pruned"],"properties":{
       "status":{"type":"string"},"pruned":{"type":"boolean"},
+      "context":{"$ref":"#/properties/context"},
+      "cancelling_seconds":{"type":"integer","minimum":0},"tool_calls":{"type":"integer","minimum":0},
       "usage":{"type":["object","null"],"required":["scope"],"properties":{
         "scope":{"enum":["message","turn","thread"]},"input_tokens":{"type":"integer","minimum":0},
         "output_tokens":{"type":"integer","minimum":0},"truncated":{"type":"boolean"}
@@ -93,9 +100,10 @@
     {"required": ["error"]}, {"required": ["version"]}, {"required": ["script","shell"]},
     {"required": ["external","truncated"]}, {"required": ["hooks"]}, {"required": ["sessions"]}, {"required": ["harnesses"]}, {"required": ["targets"]},
     {"required": ["status"]}, {"required": ["id","refs"]}, {"required": ["events"]},
-    {"required":["matches"]}, {"required": ["context"]}, {"required": ["source"]}
+    {"required":["summary"]}, {"required":["matches"]}, {"required": ["context"]}, {"required": ["source"]}
   ],
   "$defs": {
+    "counts":{"type":"object","additionalProperties":{"type":"integer","minimum":1}},
     "seq": {"type": "string","pattern": "^[1-9][0-9]*$"},
     "ref": {"type": "string","pattern": "^[^:]+:[1-9][0-9]*$"},
     "driver": {"enum": ["acp","codex","claude","pi"]},

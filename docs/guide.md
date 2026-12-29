@@ -212,7 +212,10 @@ Use an exact reference to inspect a queued or older turn. The top-level
 `status` describes the session. `progress` is null before the first turn.
 It reports the turn status, pending ticket, latest plan counts when available,
 last event, stored prompt and result byte counts and whole seconds of queue,
-run and elapsed time as events become available. No live assistant text
+run and elapsed time as events become available. `cancelling_seconds` measures
+time since cancellation was requested while it is pending. `tool_calls` counts
+reported starts, excluding updates. Zero means no starts were recorded.
+No live assistant text
 is included. Pruned turns retain only minimal status. Silence alone does
 not establish failure.
 
@@ -220,8 +223,9 @@ not establish failure.
 `thread` snapshot, Claude a `turn` report and Pi individual `message`
 reports summed within the turn. Above 256 message reports Pai marks
 the sum truncated and omits the totals. Never add thread snapshots.
-Provider reports do not establish cost. Context window
-occupancy is a separate `--context` query.
+Provider reports do not establish cost. `progress.context` appears when
+the selected turn includes a context window sample. Use `read ID --context`
+for the latest session sample and any reported cost.
 
 When ACP agents send `usage_update`, `--context` reports the last known
 window and optional `session_cost` with its original amount and unit.
@@ -265,9 +269,15 @@ example, with two existing workers, submit both turns before waiting.
 {"cmd":"send","id":"@tester","key":"test-42","message":"Run scoped tests. Summarize failures.","tag":"b"}
 ```
 
+For new workers send `{"cmd":"new","harness":"agy","prompt":"Review the patch.","async":true,"key":"review-42"}`.
+This lets setup overlap across independent sessions on one ordered stream.
+A blocking wait still holds up subsequent lines.
+
 Keep each successful `response.ref`. Substitute those exact values below.
 A wait on several refs returns the first completion or blocker. Remove the
-finished ref before the next wait. To collect in a fixed order, issue a
+finished ref before the next wait. When an earlier ticket blocks a queued turn,
+`ref` identifies the blocker and `requested_ref` identifies the queued turn.
+Set aside that mailbox until the ticket is resolved. To collect in a fixed order, issue a
 separate wait with `result` for each ref.
 
 ```jsonl
@@ -580,7 +590,7 @@ pai --json wait "$ref" --result --timeout 120
 `@name` works wherever you use a session ID, including `@name:TURN`.
 Names are case-sensitive, durable and unique per directory. Use 1–64
 ASCII letters, digits, dots, underscores or hyphens. A standalone
-`--objective` is a discoverable label of up to 1,024 bytes. Only `--from`
+`--objective` is a discoverable label of up to 1,024 bytes. `--prompt` or `--from`
 submits a task during creation. Keep secrets out of labels.
 
 `ls --children` and `ls --siblings` default to the calling `PAI_SESSION`.
@@ -590,6 +600,14 @@ a managed turn wait would leave the group with no independent way to finish.
 For example, if A waits for B or C and B waits for A, C cannot also wait
 solely for A. Return a partial result or wait for an independent worker.
 Use timeouts on external dependencies and event subscriptions.
+
+Use `pai --json ls --children @lead-42 --summary` for counts only.
+`total` counts sessions and `queued` counts all waiting turns. `status`
+groups sessions by current state, including permission and question blockers.
+`latest` groups their newest turns by status, with `none` for no turns.
+A queued follow-up can hide an active turn in `latest`. Missing counts are
+zero. The same flag works with `--siblings` or the entire current directory.
+Use exact receipts to verify individual outcomes.
 
 Submit independent work to different sessions. A second message to a busy session
 queues behind the first. To collect results as they arrive, pass several turn

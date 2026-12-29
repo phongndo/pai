@@ -160,7 +160,7 @@ qualify :: proc(data: Obj, host: string) {
 	prefix := cat(host, "/")
 	fields :: proc(original: Obj, prefix: string) {
 		o := original
-		for k in ([]string{"id", "ref", "active_ref", "parent", "fork_id", "sender", "source"}) {
+		for k in ([]string{"id", "ref", "requested_ref", "active_ref", "parent", "fork_id", "sender", "source"}) {
 			if s := str(o[k]); s != "" {o[k] = cat(prefix, s)}
 		}
 	}
