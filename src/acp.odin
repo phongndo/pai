@@ -253,6 +253,7 @@ update :: proc(x: ^Agent, params: Obj) {
 	kind := str(u["sessionUpdate"])
 	if _, opening := x.state.(Opening); opening {hold_update(x, params, kind); return}
 	if str(params["sessionId"]) != x.native || x.native == "" {return}
+	if kind == "usage_update" {record_sample(x, acp_sample(u, x.protocol)); return}
 	if kind == "config_option_update" {
 		refresh_settings(x, u)
 		return

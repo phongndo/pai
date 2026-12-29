@@ -224,6 +224,7 @@ can_wake :: proc(s: Row) -> bool {
 capabilities :: proc(s: Row) -> Obj {
 	live := connected(s)
 	protocol := num(s["protocol"])
+	_, sample := last_context(s["id"])
 	resume, cancel, model, effort := "unknown", "unknown", "unknown", "unknown"
 	if s["native"] != "" {resume = "supported" if s["can_load"] == "1" else "unsupported"}
 	if live {
@@ -261,7 +262,7 @@ capabilities :: proc(s: Row) -> Obj {
 		"fork" = "supported" if s["driver"] == "codex" && resume == "supported" else "unsupported",
 		"steer" = "supported" if live && s["driver"] == "codex" else "unsupported",
 		"compact" = "supported" if live && (s["driver"] == "codex" || s["driver"] == "pi") else "unsupported",
-		"context_usage" = "reported" if one("select 1 from events where id=? and kind='context' and data!='' limit 1", s["id"]) != nil else "unknown",
+		"context_usage" = "reported" if (sample["window"].(i64) or_else 0) > 0 else "unknown",
 		"question_mode" = "single_choice" if live && s["driver"] != "acp" else "unsupported",
 	}
 }

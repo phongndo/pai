@@ -45,6 +45,9 @@
     "harnesses": {"type": "array","items": {"type": "object","required": ["name","installed","argv","driver"]}},
     "workers": {"type": "array","items": {"type": "object","required": ["id","status","installed","negotiated","auth","driver"]}},
     "limits": {"type": "object","required": ["workers","queue","total_queue","idle_seconds","max_depth","descendants"]},
+    "session_cost": {"type":["object","null"],"required":["amount","currency"],"properties":{
+      "amount":{"type":"number","minimum":0},"currency":{"type":"string","minLength":1,"maxLength":32}
+    }},
     "context": {"type": ["object","null"],"required": ["tokens","window"],"properties": {
       "tokens": {"type": ["integer","null"],"minimum": 0},"window": {"type": "integer","minimum": 1}
     }},

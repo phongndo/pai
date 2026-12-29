@@ -1,7 +1,13 @@
 #+feature dynamic-literals
 package pai
 
+import "core:encoding/json"
 import "core:strings"
+
+json_null :: proc(v: Val) -> bool {
+	_, explicit := v.(json.Null)
+	return v == nil || explicit
+}
 
 // Keep ACP patches as patches. Absence differs from an explicit null.
 // Only these scalar fields belong in durable history.
@@ -13,7 +19,7 @@ tool_patch :: proc(u: Obj) -> Obj {
 		if !ok {continue}
 		if s, valid := value.(string); valid {
 			o[key] = clip(s, 256)
-		} else if value == nil {o[key] = nil}
+		} else if json_null(value) {o[key] = nil}
 	}
 	return o
 }
@@ -166,6 +172,60 @@ notify :: proc(c: ^Client, r: Request) {
 context_report :: proc(x: ^Agent, turn: int, used, window: Val) {
 	n, known := used.(i64)
 	size, ok := window.(i64)
-	if !ok || size <= 0 || (used != nil && (!known || n < 0)) {return}
+	if !ok || size <= 0 || (!json_null(used) && (!known || n < 0)) {return}
 	event(x.sid, dec(turn), "context", "", encode(Obj{"tokens" = used, "window" = size}))
+}
+
+// ACP reports session occupancy and optional cumulative cost. These
+// aren't per-turn input/output usage. Keep only the public scalar fields.
+acp_sample :: proc(u: Obj, version: int) -> Obj {
+	sample := make(Obj, 3)
+	for k in ([]string{"size", "used"}) {
+		value, found := u[k]
+		if !found && version == 2 {continue}
+		if (!json_null(value) || version == 1) && (value.(i64) or_else -1) < 0 {return nil}
+		sample["window" if k == "size" else "tokens"] = value
+	}
+	if raw, found := u["cost"]; found {
+		if json_null(raw) {sample["cost"] = nil} else {
+			cost := obj(raw)
+			unit := str(cost["currency"])
+			amount := cost["amount"]
+			valid := false
+			#partial switch n in amount {
+			case i64:
+				valid = n >= 0
+			case f64:
+				valid = n >= 0 && n <= max(f64)
+			}
+			if valid && valid_message(unit) && len(unit) <= 32 {
+				sample["cost"] = Obj {
+					"amount"   = amount,
+					"currency" = unit,
+				}
+			} else {return nil}
+		}
+	}
+	return sample
+}
+
+last_context :: proc(id: string) -> (Row, Obj) {
+	report := one(
+		"select seq,turn,data,at from events where id=? and kind='context' order by seq desc limit 1",
+		id,
+	)
+	return report, obj(decode(report["data"]))
+}
+
+record_sample :: proc(x: ^Agent, sample: Obj) {
+	if len(sample) == 0 {return}
+	out := sample
+	// V2 patches only fields present, including explicit nulls.
+	if x.protocol == 2 {
+		_, previous := last_context(x.sid)
+		for k, v in previous {if k not_in out {out[k] = v}}
+	}
+	turn := ""
+	if work := active(x); work != nil {turn = dec(work.turn)}
+	event(x.sid, turn, "context", "", encode(out))
 }

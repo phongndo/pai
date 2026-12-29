@@ -87,6 +87,8 @@ def v2():
                     state("running" if mode == "v2-busy" else "idle")
             update("available_commands_update", availableCommands=[{"name": "stale", "type": "command"}])
             update("config_option_update", **config())
+            if mode == "v2-usage":
+                update("usage_update", used=3, size=4096, cost={"amount":0.25, "currency":"USD", "_meta":{"secret":"PRIVATE"}})
             snapshot = {} if mode == "v2-empty" else {**config(), "availableCommands": [
                 {"name": "echo", "type": "command"}, {"name": "future", "type": "other"}]}
             emit(id=rid, result={"sessionId": session, **snapshot})
@@ -126,6 +128,11 @@ def v2():
                 continue
             if text == "hold":
                 continue
+            if mode == "v2-usage":
+                if text == "clear":
+                    update("usage_update", size=None, cost=None)
+                else:
+                    update("usage_update", used=12)
             if text == "failure":
                 state("idle", stopReason="error", error={"code": -32000, "message": "login"})
             elif text == "unknown":
@@ -182,6 +189,8 @@ for line in sys.stdin:
             Path("unopened").write_text(os.environ["PAI_SESSION"])
             assert not sys.stdin.readline()  # Daemon interrupted during setup.
             break
+        if mode == "usage":
+            update("usage_update", used=999 if op == "session/load" else 6, size=4096)
         config = {"configOptions": options()} if mode in ("options", "ignored") else {}
         if mode == "legacy":
             config = {"models": {"currentModelId": model, "availableModels":
@@ -250,6 +259,10 @@ for line in sys.stdin:
             continue
         if text in ("hold", "revoke", "ignore-cancel"):
             continue
+        if mode == "usage":
+            update("usage_update", size=4096, used=20, cost={"amount":2, "currency":"credits", "_meta":"PRIVATE"})
+            update("usage_update", used=-1, size=1000)
+            emit(method="session/update", params={"sessionId":"other", "update":dict(sessionUpdate="usage_update", used=300, size=1000)})
         if text == "crash":
             sys.exit(10)
         if text == "broken":

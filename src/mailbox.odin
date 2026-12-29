@@ -67,15 +67,18 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 	switch r.mode {
 	case "--context":
 		if r.turn != "" {fail(c, "--context takes a session ID", 2); return}
-		report := one(
-			"select seq,turn,data,at from events where id=? and kind='context' order by seq desc limit 1",
-			r.id,
-		)
+		report, sample := last_context(r.id)
+		view: Val
+		if (sample["window"].(i64) or_else 0) > 0 {view = Obj {
+				"tokens" = sample["tokens"],
+				"window" = sample["window"],
+			}}
 		reply(
 			c,
 			Obj {
 				"id" = r.id,
-				"context" = decode(report["data"]),
+				"context" = view,
+				"session_cost" = sample["cost"],
 				"turn" = report["turn"],
 				"seq" = report["seq"],
 				"at" = report["at"],

@@ -1942,6 +1942,28 @@ def inspection():
     assert call("read", first, "--progress")["progress"]["pruned"]
     kill()
     assert call(*args, *program, stdin=text)["ref"] == first
+    for mode in ("usage","v2-usage"):
+        worker = new(mode)
+        sample = call("read",worker,"--context")
+        assert sample["context"] == {"tokens":6 if mode=="usage" else 3,"window":4096}, sample
+        ref = send(worker,"sample")
+        wait(ref)
+        sample = call("read",worker,"--context")
+        assert sample["turn"] == ref.split(":")[1]
+        assert sample["context"] == {"tokens":20 if mode=="usage" else 12,"window":4096}
+        assert sample["session_cost"] == ({"amount":2,"currency":"credits"} if mode=="usage" else {"amount":0.25,"currency":"USD"})
+        assert "PRIVATE" not in json.dumps(call("read",worker,"--events"))
+        assert call("read",ref,"--progress")["progress"]["usage"] is None
+        assert call("read",worker,"--capabilities")["context_usage"] == "reported"
+        if mode == "v2-usage":
+            wait(send(worker,"clear"))
+            sample = call("read",worker,"--context")
+            assert sample["context"] is None and sample["session_cost"] is None, sample
+            assert call("read",worker,"--capabilities")["context_usage"] == "unknown"
+        else:
+            call("stop",worker,"--close")
+            call("send",worker,"--resume")
+            assert call("read",worker,"--context")["context"]["tokens"] == 20
     print("atomic first turns, event limits, progress and scoped literal search passed")
 
 

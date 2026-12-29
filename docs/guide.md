@@ -204,6 +204,14 @@ the sum truncated and omits the totals. Never add thread snapshots.
 Provider reports do not establish cost. Context window
 occupancy is a separate `--context` query.
 
+When ACP agents send `usage_update`, `--context` reports the last known
+window and optional `session_cost` with its original amount and unit.
+[ACP v1](https://agentclientprotocol.com/protocol/v1/schema#usageupdate)
+reports a snapshot. [ACP v2](https://agentclientprotocol.com/protocol/v2/schema#usageupdate)
+allows partial updates and explicit nulls. Pai ignores v1 transcript replay
+during load. Cost is cumulative across the session. Missing cost is unknown.
+The `usage_events` capability refers to input and output token reports.
+
 `--grep` searches stored prompts and results literally and case-sensitively.
 Use a session by default. `--project` explicitly includes other sessions in
 this physical directory. A page scans up to 64 turns newest first, stopping
@@ -446,7 +454,7 @@ Ordinary prompts always use the FIFO queue. Explicit native controls are separat
 | --- | --- | --- |
 | `pai send ID:TURN --steer TEXT` | Native Codex, after turn acknowledgement | Check `.steer` and the matching event. |
 | `pai send ID --key KEY --compact` | Idle native Codex and Pi | Check `.compact`. Wait on the returned reference. |
-| `pai read ID --context` | Codex token updates and Pi session statistics | Inspect `.context.tokens`, `.context.window` and sample `.turn` / `.at`. |
+| `pai read ID --context` | Codex token updates, Pi session statistics and ACP usage updates | Inspect `.context.tokens`, `.context.window` and sample `.turn` / `.at`. |
 | `pai send ID --answer TICKET 2,1` | Native single-choice questions | Check `.question_mode` and inspect the operator ticket. |
 
 Steering takes up to 4 KiB of plain text. Pai passes the acknowledged native

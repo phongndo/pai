@@ -39,6 +39,7 @@ initialize :: proc(x: ^Agent, res: Obj, deadline: int) {
 hold_update :: proc(x: ^Agent, params: Obj, kind: string) {
 	if kind != "available_commands_update" &&
 	   kind != "config_option_update" &&
+	   kind != "usage_update" &&
 	   !(x.protocol == 2 && kind == "state_update") {return}
 	state := &x.state.(Opening)
 	// V2 setup replaces both lists, including on omission. Only activity
@@ -46,7 +47,18 @@ hold_update :: proc(x: ^Agent, params: Obj, kind: string) {
 	if x.protocol == 2 &&
 	   (kind == "config_option_update" ||
 			   (state.stage == .Setup && kind == "available_commands_update")) {return}
-	frame := encode(params)
+	payload := params
+	if kind == "usage_update" {
+		// V1 session/load may replay a whole history of past samples.
+		if x.protocol == 1 && state.stage == .Setup && x.native != "" {return}
+		sample := acp_sample(obj(params["update"]), x.protocol)
+		if len(sample) == 0 {return}
+		payload = Obj {
+			"sessionId" = str(params["sessionId"]),
+			"update" = Obj{"sessionUpdate" = kind, "sample" = sample},
+		}
+	}
+	frame := encode(payload)
 	if state.buffered + len(frame) > 262144 || len(state.updates) >= 64 {
 		disconnect(x, "too much ACP setup metadata", .resource_limit)
 		return
@@ -106,6 +118,8 @@ opened :: proc(x: ^Agent, response: Obj) {
 			commands = u["availableCommands"]
 		case "config_option_update":
 			config = u["configOptions"]
+		case "usage_update":
+			record_sample(x, obj(u["sample"]))
 		case "state_update":
 			activity = str(u["state"])
 		}
