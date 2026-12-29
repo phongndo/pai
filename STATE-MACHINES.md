@@ -58,7 +58,12 @@ For a [streamed reply](src/result.odin), only `Writing` can own a result
 cursor. Pai freezes headers, turn IDs and byte lengths at request time.
 A pending turn with an empty result stays empty in that snapshot. Each
 successful socket write advances the send offset. Only after the queued
-bytes drain can Pai fetch the next window or move to the next row.
+bytes drain can Pai encode the next window or move to the next row.
+An exact reply with more than 64 KiB left may acquire a read-ahead
+buffer on refill. A hit requires the same turn and a byte range covering
+the entire next window, including any lookahead. A miss rechecks the
+stored size. The client returns its slot when dropped, including after
+a write failure or disconnect. No SQLite handle crosses a poll.
 The last queued window releases the dependency on its row. Pruning a
 batch that still backs a cursor returns `session_busy` before any deletion.
 A failed refill closes only that reader without a completion marker.

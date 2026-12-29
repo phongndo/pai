@@ -66,15 +66,29 @@ Adjacent ACP, Codex, Claude and Pi tool notifications from the same 16 KiB read
 share a transaction. Codex plan and token reports can join it. A response,
 permission request or malformed frame ends the batch before the state transition.
 
-[Large results](../src/result.odin) use a 28 KiB input window per dispatch
-and a reusable output buffer per reader. A single lookahead byte keeps
-multibyte text intact. Headers include the requested prompt and may take
-additional space. The 512 KiB SQLite cache setting is a target. The daemon
-opens and closes each read-only blob within one dispatch, so a slow client
-cannot pin a database transaction. Packets read at most 1,025 prompt bytes
-and 4,097 result bytes before clipping.
+[Large results](../src/result.odin) encode up to 28 KiB of input per
+dispatch. One lookahead byte keeps multibyte text intact. Headers may
+include the requested prompt. The SQLite page cache target is 512 KiB.
+After the first write drains, long replies can read four windows at
+once. The daemon budgets 1 MiB of read-ahead buffers across all clients.
+When that budget is in use, other readers continue one window at a time.
+Each read-only blob closes before the next poll. Packets read at most
+1,025 prompt bytes and 4,097 result bytes before clipping.
+
+For streamed JSON, each window has a stack table of 127 encoded characters.
+The encoder checks the full Unicode scalar before reusing its bytes.
+Printable multibyte text can join a run of plain ASCII. The regular
+Odin encoder handles escapes and invalid input. This table stores no
+session data between dispatches. Retry signatures use the original encoder.
 
 ## Development and validation
+
+The Nix shell supplies `ols` for editors and `odinfmt` for formatting.
+CI runs `nix flake check` on each platform. Its format check runs
+`odinfmt` on a copy and reports the diff. Both build paths use the
+[compiler flags](../nix/package.nix) for unused procedures, nil
+dereferences, uninitialized variables and indentation, in addition to
+`-vet`. Compiler warnings fail the build.
 
 ```sh
 nix develop
@@ -86,6 +100,8 @@ nix build
 nix flake check
 python3 tests/bench.py result/bin/pai --scale
 python3 tests/bench.py result/bin/pai --memory
+python3 tests/bench.py result/bin/pai --unicode
+python3 tests/bench.py result/bin/pai --varied
 python3 tests/bench.py result/bin/pai --pressure
 python3 tests/bench.py result/bin/pai --pages
 python3 tests/bench.py result/bin/pai --history

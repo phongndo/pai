@@ -2,6 +2,49 @@
 
 Historical measurements on the named systems. Reproduce them with the [development instructions](development.md).
 
+### Unicode and SQLite read-ahead
+
+On 2026-12-28, the Apple M4 Max and an x86-64 Linux host ran the
+`61af76a5` source baseline and `1d852be4` against the same updated
+benchmarks. Each value is the median of three runs per binary with
+alternating order and a fresh state directory. The tables report wall
+time for eight concurrent readers. The Python clients check every decoded
+answer. Model latency is excluded.
+
+| Workload | macOS before | macOS after | Linux before | Linux after |
+| --- | ---: | ---: | ---: | ---: |
+| `--unicode` 80 reads, s | 3.29 | 0.55 | 2.61 | 0.46 |
+| `--varied` 80 reads, s | 4.49 | 2.27 | 3.26 | 1.65 |
+| `--memory` 800 ASCII reads, s | 2.14 | 1.46 | 0.81 | 0.66 |
+
+The repeated Unicode fixture mixes CJK, emoji, combining marks, quotes,
+backslashes and controls in about 768 KiB. The varied fixture cycles
+through 4,096 distinct CJK characters in 768 KiB, exceeding the 127
+entries in the encoder's per-window table. Daemon CPU time on macOS
+fell from 3.22 to 0.37 s for repeated text, 4.48 to 2.26 s for varied
+text and 1.77 to 0.97 s for ASCII.
+
+An exact 768 KiB ASCII result with a read-ahead slot needs eight SQLite
+blob reads instead of 28. After the first 28 KiB, each read can cover
+four output windows. Reopening the blob still walks earlier overflow
+pages. The 1 MiB budget covers nine concurrent read-ahead buffers.
+Other readers can continue without a slot.
+
+| Control workload | Before | After |
+| --- | ---: | ---: |
+| macOS daemon RSS at 128 slow readers, KiB | 10,256 | 10,288 |
+| Linux daemon RSS at 128 slow readers, KiB | 8,784 | 9,892 |
+| macOS daemon RSS after 800 fast reads, KiB | 6,128 | 6,064 |
+| macOS socket send + wait + read, ms | 0.328 | 0.334 |
+| Same with 512 unrelated waits, ms | 0.666 | 0.663 |
+| macOS socket `ls`, ms | 0.046 | 0.046 |
+| macOS executable bytes | 816,096 | 816,096 |
+
+Extra memory depends on how many readers have drained their first
+window and how the allocator maps pages. The Linux pressure run used
+about 1.1 MiB more RSS. The daemon releases read-ahead storage on client
+close. See [development](development.md) for the exact commands.
+
 ### Daemon memory under backpressure
 
 On 2026-12-28, an Apple M4 Max ran `ba9fc979` and `825c7fae` against
