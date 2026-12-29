@@ -61,7 +61,7 @@ pai --json wait "$turn" --result --timeout 120
   with `{"cmd":"wait","refs":["ID:TURN"],"result":true,"timeout":120}`.
   Read every `exit_code` and `response`. A wait blocks the rest of that stream.
   For parallel startup use `new --async --prompt TEXT --key KEY` (`"async":true`).
-  `accepted` means queued. Setup can still fail. Wait on `.ref` and use
+  `accepted` confirms the receipt. Setup can still fail. Wait on `.ref` and use
   `read ID --config` for confirmed settings.
 - For many calls in one existing Zsh, load `eval "$(pai --shell zsh)"` once.
   It reuses the daemon with the same CLI. Skip setup for one-off commands.

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
+import resource
 from pathlib import Path
 import signal
 import socket
@@ -1816,6 +1817,26 @@ def wait_graph():
     print("closed wait-any cycles, queued dependencies, independent exits and stale callers passed")
 
 
+def launch_pressure():
+    # Limit only the private daemon and its children. Pipe allocation
+    # eventually fails after reservation and before an agent can start.
+    def narrow():
+        resource.setrlimit(resource.RLIMIT_NOFILE, (40, 40))
+    subprocess.run([pai,"ls"],cwd=project,env={**env,"PAI_SESSION":""},preexec_fn=narrow,check=True,timeout=5)
+    for i in range(24):
+        args = ("new","--async","--key",str(i),"--prompt","go","--",sys.executable,agent)
+        p = subprocess.run([pai,"--json",*args],cwd=project,env={**env,"PAI_SESSION":""},
+                           capture_output=True,timeout=5)
+        receipt = json.loads(p.stdout)
+        if p.returncode:
+            assert p.returncode == 1 and receipt["error"]["code"] == "launch_failed", receipt
+            assert call(*args,code=1) == receipt
+            assert wait(receipt["ref"],5)["error"]["code"] == "launch_failed"
+            return
+        wait(receipt["ref"])
+    raise AssertionError("daemon did not reach descriptor limit")
+
+
 def automation():
     commands, replies = [json.loads(subprocess.check_output([pai, "--schema", name]))
                          for name in ("commands", "jsonl")]
@@ -2016,6 +2037,7 @@ def inspection():
     ticket = wait(held, 6)["ticket"]
     live = call("read", sid, "--progress")
     assert live["ref"] == held and live["progress"]["blocked_on"] == "permission"
+    assert wait(first)["status"] == "done"  # later ticket never blocks a previous result
     blocker = wait(queued, 6)
     assert blocker["ref"] == held and blocker["requested_ref"] == queued and blocker["ticket"] == ticket
     summary = call("ls", "--summary")["summary"]
@@ -2165,6 +2187,10 @@ with tempfile.TemporaryDirectory() as tmp:
         state = root / "wait-graph"
         env["PAI_HOME"] = str(state)
         wait_graph()
+        kill()
+        state = root / "launch-pressure"
+        env["PAI_HOME"] = str(state)
+        launch_pressure()
         kill()
         state = root / "automation"
         env["PAI_HOME"] = str(state)

@@ -192,7 +192,8 @@ b=$(pai new codex --key limits-42 --async --prompt "Review worker limits. No edi
 pai --json wait "$a" "$b" --result --timeout 120
 ```
 
-`accepted` confirms a receipt only. A setup failure such as an unsupported
+`accepted` confirms a receipt only. A process launch failure returns
+`launch_failed`, including on a keyed retry. A setup failure such as an unsupported
 model fails the turn before the prompt runs. Check `wait` on the exact ref
 and `read ID --config` for confirmed settings. To cancel during startup, use
 `stop ID:TURN`. Changing only `--async` on a keyed retry returns the same

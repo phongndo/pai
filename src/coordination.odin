@@ -85,19 +85,24 @@ can_delegate :: proc(c: ^Client, r: Request) -> bool {
 	return true
 }
 
+SESSION_SCOPE :: " from visible s where s.cwd=? and (?='' or s.parent=?) and s.id!=?"
+
 // Group in SQLite so the wire and request arena grow with the number
 // of lifecycle states, not with tool paths, objectives or worker count.
 session_summary :: proc(c: ^Client, r: Request, parent: string) {
 	status, latest := make(Obj), make(Obj)
 	total, queued := i64(0), i64(0)
 	SELECT :: `select s.status,coalesce((select status from turns where id=s.id order by turn desc limit 1),'none') latest,
-        count(*) n,sum(s.queued) queued from visible s where s.cwd=?`
-	GROUP :: " group by s.status,latest"
+        count(*) n,sum(s.queued) queued`
 	rows: [dynamic]Row
-	if r.scope == "" {
-		rows = query(SELECT + GROUP, r.cwd)
-	} else if parent != "" {
-		rows = query(SELECT + " and s.parent=? and s.id!=?" + GROUP, r.cwd, parent, r.id)
+	if r.scope == "" || parent != "" {
+		rows = query(
+			SELECT + SESSION_SCOPE + " group by s.status,latest",
+			r.cwd,
+			parent,
+			parent,
+			r.id,
+		)
 	}
 	for row in rows {
 		n := i64(num(row["n"]))
@@ -138,8 +143,9 @@ list_sessions :: proc(c: ^Client, r: Request) {
 	if r.mode == "--summary" {session_summary(c, r, parent); return}
 	rows := query(
 		`select id,name,objective,driver,parent,program,status,can_load,error reason,failure,
-        queued,active_ref,(select max(turn) from turns t where t.id=s.id) latest
-        from visible s where cwd=? and (?='' or parent=?) and id!=? order by created desc`,
+        queued,active_ref,(select max(turn) from turns t where t.id=s.id) latest` +
+		SESSION_SCOPE +
+		" order by created desc",
 		r.cwd,
 		parent,
 		parent,

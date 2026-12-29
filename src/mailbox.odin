@@ -207,6 +207,21 @@ wake :: proc(c: ^Client, immediate := false) {
 				}
 				return
 			}
+			worker := agent(id)
+			if worker == nil {
+				reply(
+					c,
+					Obj {
+						"ref" = ref,
+						"error" = problem(
+							.session_offline,
+							"offline with queued work, review history before send ID --resume",
+						),
+					},
+					5,
+				)
+				return
+			}
 			// An earlier permission on this mailbox can block the requested turn.
 			if pending := one("select * from pending where id=? order by ticket limit 1", id);
 			   pending != nil {
@@ -221,26 +236,13 @@ wake :: proc(c: ^Client, immediate := false) {
 				// Preserve the caller's exact target for wait-any bookkeeping.
 				if pending["turn"] != turn {blocker["requested_ref"] = ref}
 				if pending["kind"] == "question" {
-					if state.operator {blocker["questions"] = question_list(agent(id).driver, obj(request))}
+					if state.operator {blocker["questions"] = question_list(worker.driver, obj(request))}
 				} else {blocker["permission"] = permission_info(obj(request))}
 				if state.operator {blocker["request"] = request}
 				reply(c, blocker, 6)
 				return
 			}
-			if agent(id) == nil {
-				reply(
-					c,
-					Obj {
-						"ref" = ref,
-						"error" = problem(
-							.session_offline,
-							"offline with queued work, review history before send ID --resume",
-						),
-					},
-					5,
-				)
-				return
-			}
+
 		}
 	case Reading, Releasing, Writing, nil:
 	}
@@ -310,6 +312,22 @@ wait_turns :: proc(c: ^Client, r: Request) {
 // which the caller stops waiting differs. No second dispatch or retry.
 creation_reply :: proc(c: ^Client, r: Request, id, ref: string, replay: bool) {
 	if r.mode == "--async" {
+		// A failed pipe/fork never handed work to a process. Preserve its
+		// original rejection on retry. Later setup failures belong to wait.
+		if replay {
+			row := one("select failure from sessions where id=? and status='failed'", id)
+			if row != nil {
+				failure := obj(decode(row["failure"]))
+				if str(failure["code"]) == "launch_failed" {
+					reply(
+						c,
+						Obj{"id" = id, "ref" = ref, "status" = "failed", "error" = failure},
+						1,
+					)
+					return
+				}
+			}
+		}
 		reply(c, Obj{"id" = id, "ref" = ref, "status" = "accepted"})
 		return
 	}
