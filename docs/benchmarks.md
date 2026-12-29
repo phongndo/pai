@@ -2,6 +2,78 @@
 
 Historical measurements on the named systems. Reproduce them with the [development instructions](development.md).
 
+### Coordinator replay and native progress
+
+On 2026-12-28, an Apple M4 Max ran the mise-installed 0.6.0 binary and
+the local build from `ba9fc979`. Each row reports the median of three
+runs with alternating order and fresh state directories. Two earlier
+pairs overlapped a separate test suite and are excluded. The benchmark
+launches each executable directly. Socket timings include a new connection
+and Python JSON decoding. CLI timings also include process startup.
+
+`--history` runs a mock ACP child through a short turn and 16 bursts,
+then replays 17 completions from cursor zero across 64,016 tool events.
+Each measurement has 30 samples per run. The three-command workload
+collects the child completions, reads the first turn's events and checks
+for a context report. The fixture never reports a context estimate.
+
+| Median time, ms | 0.6.0 | Local |
+| --- | ---: | ---: |
+| CLI `wait ID --children --event completed --after 0` | 31.285 | 2.454 |
+| CLI three-command catch-up | 57.728 | 6.978 |
+| Socket child completions | 28.552 | 0.151 |
+| Socket project completions | 15.877 | 0.136 |
+| Socket session completions | 17.141 | 0.133 |
+| Socket events from the first turn | 11.475 | 0.076 |
+| Socket context lookup | 9.958 | 0.063 |
+| Socket latest 50 events | 0.311 | 0.242 |
+
+The five filtered socket workloads together used 2.47 s of daemon CPU
+before and about 0.01 s after, near the resolution of macOS `ps`. The
+database grew from 11,152 to 11,156 KiB in this tool-heavy fixture.
+Existing databases build two partial indexes on first open. Storage cost
+depends on the mix of events. Unfiltered reads still include tool progress.
+
+`--native` runs five bursts of 2,000 tool starts and 2,000 finishes per
+driver. A second client reads an unrelated completed turn throughout each
+burst. The benchmark checks every tool ID and event in order. These are
+deterministic protocol fixtures with no provider latency or model work.
+
+| Driver | Burst before, ms | Burst after, ms | Peer read p95 before, ms | Peer read p95 after, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Codex | 247.746 | 22.141 | 14.929 | 0.877 |
+| Claude | 211.912 | 27.119 | 11.415 | 0.907 |
+| Pi | 212.536 | 20.284 | 22.624 | 1.274 |
+
+Adjacent progress shares a transaction within a read. SQLite still uses
+WAL with `synchronous=FULL`. The 100-worker crash test recovered all 100
+queued turns without duplicate dispatch in 0.94 s.
+
+`--memory` checks 800 replies of 768 KiB each with eight readers.
+The mock returns printable ASCII. The daemon writes runs of ordinary
+bytes together and uses Odin's JSON escaping for everything else.
+Unicode and escape-heavy text have different costs.
+
+| Resource or control workload | 0.6.0 | Local |
+| --- | ---: | ---: |
+| Large replies, wall seconds | 8.08 | 1.32 |
+| Large replies, daemon CPU seconds | 7.46 | 0.69 |
+| Daemon RSS after readers close, KiB | 16,256 | 16,480 |
+| Idle RSS, KiB | 4,144 | 4,176 |
+| Executable bytes | 799,296 | 815,808 |
+| Socket `ls`, ms | 0.045 | 0.044 |
+| Socket send + wait + read, ms | 0.340 | 0.358 |
+| Same with 512 unrelated waits, ms | 0.648 | 0.662 |
+| CLI send + wait + read, ms | 7.183 | 8.038 |
+| Existing ACP batch of 4,001 tool events, ms | 21.534 | 22.140 |
+
+Small turns and executable startup saw no speedup. The `--scale`
+runs measured `--version` at 2.112 and 2.511 ms. A separate test
+alternating the two installed executables on each invocation measured
+2.009 and 2.097 ms over 300 samples each. The main gains come when
+catching up across long tool histories, handling native bursts and
+serializing large answers.
+
 ### Pai 0.5.1 measurements
 
 Three runs per binary of `tests/bench.py --scale` on an Apple M4 Max,
