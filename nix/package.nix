@@ -6,6 +6,8 @@
   lib,
 }:
 let
+  vet = "-vet -vet-packages:pai -vet-unused-procedures -vet-nil-deref -vet-uninitialized -vet-tabs -warnings-as-errors";
+
   # Pai needs the SQL engine and WAL, without Nixpkgs' optional FTS,
   # geospatial or other extensions. Keep secure deletion enabled.
   smallSQLite = sqlite.overrideAttrs (
@@ -58,11 +60,11 @@ stdenv.mkDerivation {
         cp ${lib.getLib sqlite}/lib/libsqlite3.dylib libsqlite3.dylib
         chmod u+w libsqlite3.dylib
         install_name_tool -id /usr/lib/libsqlite3.dylib libsqlite3.dylib
-        odin build . -vet -out:pai -o:size -source-code-locations:filename -extra-linker-flags:"-L$PWD -Wl,-x,-dead_strip_dylibs"
+        odin build . ${vet} -out:pai -o:size -source-code-locations:filename -extra-linker-flags:"-L$PWD -Wl,-x,-dead_strip_dylibs"
       ''
     else
       ''
-        odin build . -vet -out:pai -o:size -source-code-locations:filename -define:STATIC_SQLITE=true \
+        odin build . ${vet} -out:pai -o:size -source-code-locations:filename -define:STATIC_SQLITE=true \
           -extra-linker-flags:"${lib.getLib smallSQLite}/lib/libsqlite3.a -static -Wl,-s,--gc-sections -L${glibc.static}/lib -lm"
       '';
   installPhase = ''

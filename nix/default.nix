@@ -14,9 +14,10 @@ let
         f (
           if system == "x86_64-darwin" then
             # Keep the Intel SDK and LLVM from 26.05, but use the same
-            # pinned Odin release on every architecture.
+            # pinned Odin compiler and formatter on every architecture.
             intel.legacyPackages.${system}.extend (
-              _: prev: {
+              final: prev: {
+                ols = prev.callPackage (nixpkgs + "/pkgs/by-name/ol/ols/package.nix") { inherit (final) odin; };
                 odin = prev.callPackage (nixpkgs + "/pkgs/by-name/od/odin/package.nix") { };
               }
             )
@@ -45,6 +46,13 @@ in
   );
   checks = each (pkgs: {
     build = package pkgs;
+    format = pkgs.runCommand "pai-format" { nativeBuildInputs = [ pkgs.ols ]; } ''
+      cp -R ${../src} src
+      chmod -R u+w src
+      odinfmt src -w
+      diff -ru ${../src} src
+      touch $out
+    '';
     tests =
       pkgs.runCommand "pai-tests"
         {
