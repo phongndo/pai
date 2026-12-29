@@ -205,6 +205,17 @@ open_store :: proc() {
 		query("alter table sessions add column objective text not null default ''")
 	}
 	query("create unique index if not exists named on sessions(cwd,name) where name!=''")
+	if one("select name from pragma_table_info('sessions') where name='group_label'") == nil {
+		query("alter table sessions add column group_label text not null default ''")
+	}
+	if one("select name from pragma_table_info('turns') where name='final_start'") == nil {
+		query("alter table turns add column final_start integer not null default -1")
+	}
+	if one("select name from pragma_table_info('turns') where name='projection'") == nil {
+		query("alter table turns add column projection text not null default 'excerpt'")
+	}
+	query("create index if not exists grouped on sessions(cwd,group_label) where group_label!=''")
+
 	query("create index if not exists children_by_parent on sessions(parent)")
 	if one("select name from pragma_table_info('sessions') where name='fork_id'") == nil {
 		query("alter table sessions add column fork_id text not null default ''")
@@ -223,7 +234,19 @@ open_store :: proc() {
           begin insert or ignore into settling select parent from sessions where id=new.id and parent!='';end;
         create table if not exists presence(id text primary key,cwd text,harness text,last_event text,seen integer);
         create index if not exists last_seen on presence(cwd,seen desc,id);
-        create temp view sources as select id,cwd,parent from sessions union all select id,cwd,'' from presence;
+        create temp view sources as select id,cwd,parent,group_label from sessions union all select id,cwd,'','' from presence;
+        create temp table reports(turn integer primary key,parent text,origin integer);
+        create temp trigger abort_reports after update of status on turns
+          when new.status in ('failed','cancelled','incomplete','uncertain','cancelling')
+          begin
+            -- Cancelled or never-dispatched work cannot start a paid follow-up.
+            delete from reports where turn=new.turn and
+              (old.status='queued' or new.status in ('cancelling','cancelled'));
+            -- Dropping a queued follow-up does not cancel the current assignment.
+            delete from reports where parent=new.id and old.status!='queued';
+          end;
+        create temp trigger drop_reports after update of status on sessions when new.status in ('offline','failed')
+          begin delete from reports where parent=new.id;end;
         create temp view feed as select e.*, case kind
             when 'created' then 'session.created' when 'ready' then 'session.ready'
             when 'resumed' then 'session.resumed' when 'offline' then 'session.closed'
@@ -297,7 +320,7 @@ open_store :: proc() {
 		-- Session availability belongs to the session. Active work and permission
 		-- status are projections, never a second writable copy of a turn state.
 		create temp view visible as
-			select s.rowid created,s.id,s.name,s.objective,s.native,s.parent,s.fork_id,s.cwd,s.program,s.error,s.failure,s.driver,s.protocol,s.can_load,s.commands,
+			select s.rowid created,s.id,s.group_label,s.name,s.objective,s.native,s.parent,s.fork_id,s.cwd,s.program,s.error,s.failure,s.driver,s.protocol,s.can_load,s.commands,
 			(select s.id||':'||turn from turns t where t.id=s.id and t.status in ('running','cancelling')) active_ref,
 			(select count(*) from turns t where t.id=s.id and t.status='queued') queued,
 			case when exists (select 1 from pending p where p.id=s.id) then (select kind from pending p where p.id=s.id order by ticket limit 1)
@@ -377,16 +400,35 @@ outcomes := [Outcome]string {
 finish :: proc(x: ^Agent, work: ^Running, outcome: Outcome, reason: string, failure := "") {
 	t := dec(work.turn)
 	status := outcomes[outcome]
+	projection := "excerpt"
+	if work.final_start > 0 && outcome == .done {projection = "final"}
 	if f, ok := work.progress.(^Foreground); ok {
-		for m in f.messages {append_answer(work, m.text[:])}
-
+		for m in f.messages {
+			if outcome == .done && len(strings.trim_space(string(m.text[:]))) > 0 {
+				work.final_start = len(work.answer) + 1
+				projection = "last_message"
+			}
+			append_answer(work, m.text[:])
+		}
+	} else if x.driver == .acp && outcome == .done {
+		// ACP 1 lacks message IDs. An explicit worker-supplied marker
+		// can straddle chunks. Never guess from prose or blank lines.
+		marker :: "[[pai-final]]\n"
+		answer := string(work.answer[:])
+		if i := strings.last_index(answer, marker);
+		   i >= 0 && len(strings.trim_space(answer[i + len(marker):])) > 0 {
+			work.final_start = i + len(marker) + 1
+			projection = "marked"
+		}
 	}
 	query(
-		"update turns set status=?,reason=?,result=?,failure=? where turn=? and id=?",
+		"update turns set status=?,reason=?,result=?,failure=?,final_start=?,projection=? where turn=? and id=?",
 		status,
 		reason,
 		string(work.answer[:]),
 		failure,
+		dec(work.final_start - 1),
+		projection,
 		t,
 		x.sid,
 	)

@@ -52,6 +52,8 @@ stream_request :: proc(line, cwd, sender: string, tag: ^string) -> (int, string)
 	if issue != "" {return client_error(issue)}
 	r, why, ok := parse(args, cwd, sender, &machine, true, true)
 	if !ok {return client_error(why)}
+	// Preserve the caller's array contract even for the last member of a batch.
+	if r.cmd == "read" && "refs" in o {r.batch = "--progress"}
 	// A checkout can be renamed or replaced while stdin is open. Do not
 	// address the replacement using the previous directory's identity.
 	here, there: p.stat_t

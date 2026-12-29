@@ -2,6 +2,33 @@
 
 Historical measurements on the named systems. Reproduce them with the [development instructions](development.md).
 
+### Collecting worker results
+
+On 2026-12-28 the macOS arm64 checkout ran `tests/bench.py PAI --collection`
+with eight local mock ACP sessions and a warm daemon. Each result contained
+an echoed 4 KiB task. Timings below are medians of 25 runs. Wire sizes count
+the JSON lines printed by the CLI.
+
+| Measurement | Eight separate calls | One batch |
+| --- | ---: | ---: |
+| Progress snapshot | 35.49 ms | 5.12 ms |
+| Result output | 33,632 bytes in full | 9,325 bytes with `--brief` |
+
+A batch wait for the eight previously completed briefs took 4.83 ms. The
+progress measurement primarily captures avoided CLI launches. The second
+comparison includes shortening answers. Neither measures model latency.
+The 100-worker recovery test also verified checkpoints, progress pages and
+batch collection after a forced daemon restart.
+
+In two independent live code reviews with agy 1.6.5, Gemini Neon at high
+effort returned 8,635 bytes of answers combined. Collecting both briefs
+returned 2,395 bytes including JSON metadata. The native logs across the
+18 model responses recorded 190,299 input tokens, 877,390 cache reads in
+tokens and 130,297 output tokens. These counters have different meanings.
+A shorter answer for the coordinator does not reduce inference that the
+workers already performed. Both reviews used a development build before
+the fixes they prompted.
+
 ### Unicode and SQLite read-ahead
 
 On 2026-12-28, the Apple M4 Max and an x86-64 Linux host ran the

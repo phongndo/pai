@@ -276,6 +276,7 @@ native_answer :: proc(x: ^Agent, text: string) -> bool {
 	if len(text) >
 	   1024 * 1024 {disconnect(x, "answer exceeds 1 MiB", .resource_limit); return false}
 	clear(&w.answer)
+	w.final_start = 1
 	append_answer(w, transmute([]byte)text)
 	return true
 }
@@ -299,17 +300,17 @@ native_tool :: proc(x: ^Agent, batch: ^bool, id, name: string, ended: bool, fail
 	)
 }
 
-native_usage :: proc(x: ^Agent, input, output: Val, scope: string) {
+native_usage :: proc(x: ^Agent, input, output: Val, scope: string, cached: Val = nil) {
 	i, ok := input.(i64)
 	o, valid := output.(i64)
 	if !ok || !valid || i < 0 || o < 0 {return}
-	event(
-		x.sid,
-		dec(active(x).turn),
-		"usage",
-		"",
-		encode(Obj{"input_tokens" = i, "output_tokens" = o, "scope" = scope}),
-	)
+	sample := Obj {
+		"input_tokens"  = i,
+		"output_tokens" = o,
+		"scope"         = scope,
+	}
+	if n, known := cached.(i64); known && n >= 0 {sample["cache_read_tokens"] = n}
+	event(x.sid, dec(active(x).turn), "usage", "", encode(sample))
 }
 
 native_failure :: proc(x: ^Agent, msg: string, fault := Fault.native_error) {

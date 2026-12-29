@@ -11,11 +11,23 @@ if zmodload -F zsh/net/socket b:zsocket && zmodload -F zsh/stat b:zstat &&
       send|wait|read|stop|ls|--version) ;;
       *) command pai "$@"; return ;;
     esac
+    if [[ ${@[(Ie)--help]} != 0 || ${@[(Ie)-h]} != 0 ]]; then command pai "$@"; return; fi
     # Host-qualified selectors need the executable. Ordinary message
     # text (including paths and slash commands) stays on the fast path.
     local target=$2
     [[ $1 == --json ]] && target=$3
-    if [[ $target == --host || $target == */* || ( $verb == (ls|wait) && $* == */* ) ]]; then
+    if [[ $target == --host || $target == */* || ( $verb == (ls|wait|read) && $* == */* ) ]]; then
+      command pai "$@"; return
+    fi
+    # Negotiate new read-only modes through the versioned executable.
+    # P5 has no way to distinguish an unavailable option from bad input.
+    if [[ $verb == (ls|wait|read) && (
+          ${@[(Ie)--group]} != 0 || ${@[(Ie)--checkpoint]} != 0 ||
+          ${@[(Ie)--all]} != 0 || ${@[(Ie)--ready]} != 0 ||
+          ${@[(Ie)--brief]} != 0 || ${@[(Ie)--field]} != 0 ||
+          ( $verb == read && ${@[(Ie)--grep]} != 0 && $target == *:* ) ||
+          ( $verb == read && ${@[(Ie)--progress]} != 0 && ( $# -gt 4 || ( $# -gt 3 && $1 != --json ) ) )
+        ) ]]; then
       command pai "$@"; return
     fi
     # Older daemons ignore explicit event limits on the shell protocol.

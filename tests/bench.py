@@ -1,4 +1,4 @@
-"""Benchmark a local executable. Options: --search, --jsonl, --scale, --shell, --memory, --unicode, --varied, --pressure, --pages, --history, --native."""
+"""Benchmark a local executable. Options: --collection, --search, --jsonl, --scale, --shell, --memory, --unicode, --varied, --pressure, --pages, --history, --native."""
 
 import json
 import os
@@ -57,7 +57,7 @@ def turn(call):
 
 def raw(cmd, ref, message=""):
     sid, _, tid = ref.partition(":")
-    return rpc(cmd=cmd, id=sid, turn=tid, args=[ref], message=message)
+    return rpc(cmd=cmd, id=sid, turn=tid, args=[ref] if cmd == "wait" else [], message=message)
 
 
 def rss():
@@ -68,6 +68,51 @@ def cpu_seconds():
     # ps reports cumulative CPU time as [hh:]mm:ss[.ss] on a fresh daemon.
     elapsed = subprocess.check_output(["ps", "-o", "time=", "-p", str(pid)], text=True)
     return sum(float(t) * 60**i for i, t in enumerate(reversed(elapsed.split(":"))))
+
+
+def collection_bench():
+    refs = [
+        cli(
+            "new",
+            "--async",
+            "--group",
+            "bench",
+            "--prompt",
+            "review " + "x" * 4096,
+            "--",
+            sys.executable,
+            peer,
+        )["ref"]
+        for _ in range(8)
+    ]
+    assert cli("wait", *refs, "--all", "--timeout", "10")["remaining"] == 0
+
+    def serial():
+        return [cli("read", ref, "--progress") for ref in refs]
+
+    def together():
+        return cli("read", *refs, "--progress")["items"]
+
+    assert [s["ref"] for s in serial()] == [s["ref"] for s in together()] == refs
+    measure("8 CLI progress reads", serial, 25)
+    measure("1 CLI batch progress read", together, 25)
+    measure("1 CLI batch wait --brief", lambda: cli("wait", *refs, "--all", "--brief"), 25)
+
+    def size(*args):
+        return len(subprocess.check_output([exe, "--json", *args], env=env, timeout=10))
+
+    print(
+        "Result wire bytes, 8 x 4 KiB",
+        sum(size("wait", ref, "--result") for ref in refs),
+        "batch brief",
+        size("wait", *refs, "--all", "--brief"),
+    )
+    burst_ref = cli("send", agent, "burst")["ref"]
+    cli("wait", burst_ref, "--timeout", "10")
+    measure("Progress after 4k events", lambda: rpc(cmd="read", id=agent, mode="--progress"))
+    for ref in refs:
+        cli("stop", ref.split(":")[0], "--close")
+    cli("stop", agent, "--close")
 
 
 def search_bench():
@@ -438,6 +483,9 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")
         agent = cli("new", "--", sys.executable, peer)["id"]
+        if "--collection" in sys.argv[2:]:
+            collection_bench()
+            sys.exit(0)
         if "--search" in sys.argv[2:]:
             search_bench()
             sys.exit(0)

@@ -35,10 +35,10 @@ Starting :: struct {
 	sid, ref: string,
 }
 Waiting :: struct {
-	caller_turn:      int,
-	refs:             [dynamic]string,
-	operator, result: bool,
-	deadline:         int,
+	caller_turn:                         int,
+	refs:                                [dynamic]string,
+	operator, result, brief, batch, all: bool,
+	deadline:                            int,
 }
 Discovering :: struct {
 	sid:      string,
@@ -46,8 +46,8 @@ Discovering :: struct {
 }
 event_watchers: int
 Observing :: struct {
-	sid, after, cwd, scope, filter: string,
-	deadline:                       int,
+	sid, after, cwd, scope, filter, group: string,
+	deadline:                              int,
 }
 Writing :: struct {
 	deadline: int,
@@ -94,11 +94,13 @@ Idle :: struct {
 	deadline: int,
 }
 Running :: struct {
-	turn:     int,
-	answer:   [dynamic]byte,
-	large:    ^virtual.Arena,
+	// One-based offset of the final message when the driver identifies it.
+	final_start: int,
+	turn:        int,
+	answer:      [dynamic]byte,
+	large:       ^virtual.Arena,
 	// A nil progress record is the synchronous ACP v1 prompt.
-	progress: union {
+	progress:    union {
 		^Foreground,
 		Codex_Work,
 		Pi_Work,
@@ -139,6 +141,9 @@ Peer :: union #no_nil {
 	^Agent,
 }
 peers: [dynamic]Peer
+// Borrow each live worker's stable key until retire. No scan of clients or
+// unrelated harnesses for every outstanding target of a batch wait.
+agents: map[string]^Agent
 heap: runtime.Allocator
 start_tick: time.Tick
 // A change can wake another client after the publishing peer has retired.
@@ -238,12 +243,7 @@ attach :: proc(io: ^Stream, fd: p.FD) {
 	io.output.allocator = heap
 }
 
-agent :: proc(sid: string) -> ^Agent {
-	for peer in peers {
-		if x, ok := peer.(^Agent); ok && x.state != nil && x.sid == sid {return x}
-	}
-	return nil
-}
+agent :: proc(sid: string) -> ^Agent {return agents[sid]}
 
 release_wait :: proc(c: ^Client) {
 	switch s in c.state {
@@ -257,7 +257,7 @@ release_wait :: proc(c: ^Client) {
 		delete(s.after, heap)
 		delete(s.cwd, heap)
 		delete(s.scope, heap)
-		delete(s.filter, heap)
+		delete(s.filter, heap); delete(s.group, heap)
 		delete(s.sid, heap)
 	case Waiting:
 		for ref in s.refs {delete(ref, heap)}
@@ -424,6 +424,7 @@ launch :: proc(s: Row, environment: []string) -> ^Agent {
 	append(&peers, x)
 	x.pid = pid
 	x.sid = keep(s["id"])
+	agents[x.sid] = x
 	x.native = keep(s["native"])
 	x.resuming = s["native"] != ""
 	x.driver = driver
@@ -615,6 +616,7 @@ serve :: proc() {
 	   p.listen(listener, 128) != .OK {return}
 	// Queue concurrent connects during recovery. Never accept a request
 	// until storage is ready and crash recovery is committed.
+	agents = make(map[string]^Agent, 16, heap)
 	dirty = make(map[string]bool, 16, heap)
 	invalid_limits = !load_limits()
 	open_store()
@@ -629,7 +631,7 @@ serve :: proc() {
 	for {
 		// Compact live peers and rebuild poll slots together. A reply may
 		// release a waiter but cannot add a peer during this pass.
-		if len(dirty) > 0 {drain_parents()}
+		if len(dirty) > 0 {drain_reports(); drain_parents(); free_all(context.temp_allocator)}
 		resize(&fds, 2)
 		fds[1] = {
 			fd     = termination[0],
@@ -715,6 +717,12 @@ serve :: proc() {
 				}
 				if x, ok := peer.(^Agent); ok {
 					if _, idle := x.state.(Idle); idle {
+						// A pending child report is still work. Check only on expiry so
+						// cancelling the child also restores normal idle cleanup.
+						if one("select turn from reports where parent=? limit 1", x.sid) != nil {
+							x.state = Idle{now + limits.idle_seconds * 1000}
+							continue
+						}
 						offline(x, "idle release", .none)
 						retire(x, true)
 						continue

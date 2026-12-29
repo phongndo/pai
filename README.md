@@ -27,7 +27,7 @@ Set `PAI_NO_SETUP=1` to skip the picker or `PAI_INSTALL_DIR` to change the desti
 <summary>mise, Nix, npm and manual downloads</summary>
 
 ```sh
-mise use -g github:phongndo/pai@0.7.0
+mise use -g github:phongndo/pai@0.8.0
 nix profile add github:phongndo/pai#pai-bin
 npm install -g https://github.com/phongndo/pai/releases/latest/download/pai.tgz
 ```
@@ -99,11 +99,20 @@ its own login, tools and context. Pai itself is a single Odin binary.
 | `stop` | Cancel work or release a process |
 | `ls` | Discover workers, harnesses and status |
 
-Use `--json` before any command for scripting. Use
-`new NAME --async --prompt TEXT` to overlap startup, `ls --children ID --summary`
-for group counts, `read ID --progress` for a
-compact snapshot, `read ID --grep TEXT` for excerpts and [`--jsonl`](docs/guide.md#batch-local-commands)
-for programs that issue many commands. Different sessions run in
+For parallel work, keep the returned turn references and collect a bounded
+answer from each worker in one call.
+
+```sh
+a=$(pai new codex --async --group review --prompt 'Review tests. No edits.')
+b=$(pai new agy --async --group review --prompt 'Review error handling. No edits.')
+pai --json wait "$a" "$b" --all --brief --timeout 180
+pai --json ls --group review --checkpoint
+```
+
+Check the status of each item. Use `wait REF --result` for the full answer.
+See [collection and recovery](docs/guide.md#collect-a-batch), including opt-in
+parent delivery, and [JSONL](docs/guide.md#batch-local-commands) for scripts.
+Different sessions run in
 parallel. Within one session Pai delivers turns in order. If a crash leaves
 delivery uncertain, check for side effects before sending more work.
 

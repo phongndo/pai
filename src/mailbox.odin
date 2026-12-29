@@ -36,6 +36,11 @@ packet :: proc(r: Request, ref: string) -> Obj {
 }
 
 prompt_error :: proc(r: Request) -> string {
+	if r.report &&
+	   (r.sender == "" ||
+			   r.message == "" &&
+				   r.source ==
+					   "") {return "--report requires a managed sender and --prompt or --from"}
 	if r.mode != "" && r.mode != "--async" {return "invalid launch mode"}
 	if r.mode == "--async" &&
 	   r.message == "" &&
@@ -49,11 +54,18 @@ prompt_error :: proc(r: Request) -> string {
 }
 
 read_error :: proc(r: Request) -> string {
+	if len(r.args) > 0 &&
+	   (r.mode != "--progress" ||
+			   len(r.args) > 63) {return "use --progress with at most 64 targets"}
+	if r.field != "" &&
+	   (r.mode != "--grep" ||
+			   r.field != "prompt" &&
+				   r.field != "result") {return "--field prompt|result requires --grep"}
 	if r.limit < 1 ||
 	   r.limit >
 		   (50 if r.mode == "--events" else 20) {return "limit must be 1..20, or 1..50 for events"}
 	if r.mode == "--grep" {
-		if r.turn != "" ||
+		if (r.turn != "" && (r.after != "" || r.id == "")) ||
 		   !valid_message(r.message) ||
 		   len(r.message) >
 			   256 {return "--grep needs a session or --project and 1..256 bytes of literal text"}
@@ -115,7 +127,13 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 		reply(c, command_list(s))
 	case "--events":
 		reply(c, history(r.id, r.turn, r.limit))
+	case "--brief":
+		t := r.turn
+		if t == "" {t = one("select max(turn) t from turns where id=?", r.id)["t"]}
+		if t == "" {fail(c, "unknown turn", 3, .turn_not_found); return}
+		send_brief(c, r.id, t, 0)
 	case "--progress":
+		if len(r.args) > 0 || r.batch == "--progress" {batch_progress(c, r, s); return}
 		reply(c, progress(r, s))
 	case "--grep":
 		search_history(c, r)
@@ -161,7 +179,7 @@ wake :: proc(c: ^Client, immediate := false) {
 	case Starting:
 		if !immediate && !dirty[state.sid] {return}
 		s := one(
-			"select id,name,objective,parent,native,driver,fork_id,status,error reason,failure,can_load,model,effort from visible left join settings using(id) where id=?",
+			"select id,name,group_label,objective,parent,native,driver,fork_id,status,error reason,failure,can_load,model,effort from visible left join settings using(id) where id=?",
 			state.sid,
 		)
 		if s["status"] == "starting" {return}
@@ -185,6 +203,7 @@ wake :: proc(c: ^Client, immediate := false) {
 			reply(c, command_list(s))
 		}
 	case Waiting:
+		if state.batch {collect_ready(c, state, immediate); return}
 		for ref in state.refs {
 			id, turn := ref_parts(ref)
 			if !immediate && !dirty[id] {continue}
@@ -200,52 +219,58 @@ wake :: proc(c: ^Client, immediate := false) {
 				delete_key(&t, "pruned")
 				t["ref"] = ref
 				code := 0 if status == "done" else 5
-				if state.result {
+				if state.brief {send_brief(c, id, turn, code)} else if state.result {
 					reply_result(c, public_row(t), num(turn), code)
 				} else {
 					reply(c, public_row(t), code)
 				}
 				return
 			}
-			worker := agent(id)
-			if worker == nil {
-				reply(
-					c,
-					Obj {
-						"ref" = ref,
-						"error" = problem(
-							.session_offline,
-							"offline with queued work, review history before send ID --resume",
-						),
-					},
-					5,
-				)
-				return
-			}
-			// An earlier permission on this mailbox can block the requested turn.
-			if pending := one("select * from pending where id=? order by ticket limit 1", id);
-			   pending != nil {
-				request := decode(pending["params"])
-				blocker := Obj {
-					"id"     = id,
-					"status" = pending["kind"],
-					"ticket" = pending["ticket"],
-					"ref"    = cat(id, ":", pending["turn"]),
-				}
-				// A queued follow-up may depend on an earlier blocked turn.
-				// Preserve the caller's exact target for wait-any bookkeeping.
-				if pending["turn"] != turn {blocker["requested_ref"] = ref}
-				if pending["kind"] == "question" {
-					if state.operator {blocker["questions"] = question_list(worker.driver, obj(request))}
-				} else {blocker["permission"] = permission_info(obj(request))}
-				if state.operator {blocker["request"] = request}
-				reply(c, blocker, 6)
-				return
-			}
+			if wait_blocker(c, state, ref) {return}
 
 		}
 	case Reading, Releasing, Writing, nil:
 	}
+}
+
+wait_blocker :: proc(c: ^Client, state: Waiting, ref: string) -> bool {
+	id, turn := ref_parts(ref)
+	worker := agent(id)
+	if worker == nil {
+		reply(
+			c,
+			Obj {
+				"ref" = ref,
+				"error" = problem(
+					.session_offline,
+					"offline with queued work, review history before send ID --resume",
+				),
+			},
+			5,
+		)
+		return true
+	}
+	// An earlier permission on this mailbox can block the requested turn.
+	if pending := one("select * from pending where id=? order by ticket limit 1", id);
+	   pending != nil {
+		request := decode(pending["params"])
+		blocker := Obj {
+			"id"     = id,
+			"status" = pending["kind"],
+			"ticket" = pending["ticket"],
+			"ref"    = cat(id, ":", pending["turn"]),
+		}
+		// A queued follow-up may depend on an earlier blocked turn.
+		// Preserve the caller's exact target for wait-any bookkeeping.
+		if pending["turn"] != turn {blocker["requested_ref"] = ref}
+		if pending["kind"] == "question" {
+			if state.operator {blocker["questions"] = question_list(worker.driver, obj(request))}
+		} else {blocker["permission"] = permission_info(obj(request))}
+		if state.operator {blocker["request"] = request}
+		reply(c, blocker, 6)
+		return true
+	}
+	return false
 }
 
 wait_turns :: proc(c: ^Client, r: Request) {
@@ -266,14 +291,20 @@ wait_turns :: proc(c: ^Client, r: Request) {
 		wake(c, true)
 		return
 	}
-	if r.mode != "" && r.mode != "--result" {fail(c, "invalid wait mode", 2); return}
+	if r.mode != "" &&
+	   r.mode != "--result" &&
+	   r.mode != "--brief" {fail(c, "invalid wait mode", 2); return}
 	c.state = Waiting {
 		operator = r.sender == "",
 		result   = r.mode == "--result",
+		brief    = r.mode == "--brief",
+		batch    = r.batch != "",
+		all      = r.batch == "--all",
 		refs     = make([dynamic]string, 0, len(r.args), heap),
 		deadline = until,
 	}
 	w := &c.state.(Waiting)
+	seen: map[string]bool
 	for ref in r.args {
 		id, turn := ref_parts(ref)
 		if !valid_ref(ref) {fail(c, "invalid wait reference", 2); return}
@@ -293,6 +324,10 @@ wait_turns :: proc(c: ^Client, r: Request) {
 			)
 		}
 		if t == nil {fail(c, "unknown turn", 3, .turn_not_found); return}
+		if w.batch {
+			if seen[t["ref"]] {continue}
+			seen[t["ref"]] = true
+		}
 		append(&w.refs, keep(t["ref"]))
 	}
 	// Pin the caller as well as the targets. A child process can outlive
@@ -362,6 +397,8 @@ create :: proc(c: ^Client, r: Request) {
 			},
 		)
 		if r.name != "" {signature = cat(signature, ":", r.name)}
+		if r.group != "" ||
+		   r.report {signature = cat(signature, ":options:", encode([]string{r.group, "report" if r.report else ""}))}
 		if r.message != "" {signature = cat(signature, ":prompt:", fingerprint(r.message))}
 		signature = fingerprint(signature)
 		receipt := one(
@@ -378,6 +415,13 @@ create :: proc(c: ^Client, r: Request) {
 		}
 	}
 	if !can_delegate(c, r) {return}
+	origin := ""
+	if r.report {
+		parent := agent(r.sender)
+		if parent == nil ||
+		   !running_parent(parent) {fail(c, "--report needs a running parent turn", 2); return}
+		origin = dec(active(parent).turn)
+	}
 	switch r.driver {
 	case "acp", "codex", "claude", "pi":
 	case:
@@ -425,7 +469,7 @@ create :: proc(c: ^Client, r: Request) {
 	id := one("select lower(hex(randomblob(8))) id")["id"]
 	query("begin")
 	query(
-		"insert into sessions(id,cwd,parent,program,argv,driver,fork_id,commands,name,objective) values(?,?,?,?,?,?,?,'',?,?)",
+		"insert into sessions(id,cwd,parent,program,argv,driver,fork_id,commands,name,objective,group_label) values(?,?,?,?,?,?,?,'',?,?,?)",
 		id,
 		r.cwd,
 		r.parent,
@@ -435,6 +479,7 @@ create :: proc(c: ^Client, r: Request) {
 		r.fork_id,
 		r.name,
 		r.objective,
+		r.group,
 	)
 	if r.model != "" || r.effort != "" {
 		query(
@@ -447,6 +492,10 @@ create :: proc(c: ^Client, r: Request) {
 	event(id, "", "created", r.parent)
 	ref := ""
 	if initial != "" {ref = enqueue(id, r.sender, initial)}
+	if r.report {
+		_, t := ref_parts(ref)
+		query("insert into reports(turn,parent,origin) values(?,?,?)", t, r.sender, origin)
+	}
 	if r.key !=
 	   "" {query("insert into creations values(?,?,?,?,?,?)", r.cwd, r.sender, r.key, signature, id, ref)}
 	query("commit")
@@ -629,6 +678,7 @@ stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 
 handle :: proc(c: ^Client, req: Request) {
 	r := req
+	if !valid_collection(r) {fail(c, "invalid collection options", 2); return}
 	if !resolve_names(c, &r) {return}
 	if (r.turn != "" && !valid_turn(r.turn)) || (r.source != "" && !valid_ref(r.source, true)) {
 		fail(c, "invalid turn reference", 2); return
@@ -734,6 +784,7 @@ handle :: proc(c: ^Client, req: Request) {
 			   r.mode != "--queue" &&
 			   r.mode != "--context" &&
 			   r.mode != "--events" &&
+			   r.mode != "--brief" &&
 			   r.mode != "--progress" &&
 			   r.mode != "--grep" &&
 			   r.mode != "--packet" &&

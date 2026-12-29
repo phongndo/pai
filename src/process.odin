@@ -46,6 +46,7 @@ retire :: proc(x: ^Agent, graceful: bool) {
 	p.close(x.writer)
 	p.close(x.fd)
 	x.fd = -1
+	delete_key(&agents, x.sid)
 	x.state = nil
 	child := Child {
 		pid   = x.pid,

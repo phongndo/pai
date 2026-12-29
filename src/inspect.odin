@@ -15,6 +15,8 @@ search_history :: proc(c: ^Client, r: Request) {
 			r.cwd,
 			dec(upper),
 		)
+	} else if r.turn != "" {
+		rows = query("select turn from turns where id=? and pruned='' and turn=?", r.id, r.turn)
 	} else {
 		rows = query(
 			"select turn from turns where id=? and pruned='' and turn<=? order by turn desc limit 65",
@@ -32,16 +34,21 @@ search_history :: proc(c: ^Client, r: Request) {
 		// The index is only a candidate list. Check workspace membership
 		// again at the point of reading text.
 		body := one(
-			`select t.id,t.status,t.prompt,t.result from turns t join sessions s on s.id=t.id
-			where t.turn=? and s.cwd=? and t.pruned=''`,
+			`select t.id,t.status,
+            case when ?3!='result' then t.prompt end prompt,
+            case when ?3!='prompt' then t.result end result
+            from turns t join sessions s on s.id=t.id
+			where t.turn=?1 and s.cwd=?2 and t.pruned=''`,
 			row["turn"],
 			r.cwd,
+			r.field,
 		)
 		if body == nil {continue}
 		// Each prompt is <=64 KiB, each answer <=1 MiB. Always finish
 		// the current turn so the cursor needs no per-field state.
 		budget -= len(body["prompt"]) + len(body["result"])
 		for field in ([]string{"prompt", "result"}) {
+			if r.field != "" && r.field != field {continue}
 			value := body[field]
 			offset := strings.index(value, r.message)
 			if offset < 0 {continue}
@@ -130,6 +137,7 @@ progress :: proc(r: Request, s: Row) -> Obj {
 		"queued"     = s["queued"],
 		"progress"   = nil,
 	}
+	for k in ([]string{"name", "model", "effort"}) {if s[k] != "" {data[k] = s[k]}}
 	turn := r.turn
 	if turn == "" {_, turn = ref_parts(s["active_ref"])}
 	if turn ==
@@ -143,7 +151,9 @@ progress :: proc(r: Request, s: Row) -> Obj {
 turn_progress :: proc(id, turn: string) -> Obj {
 	t := one(
 		`select status,pruned,length(cast(prompt as blob)) prompt_bytes,
-		length(cast(result as blob)) result_bytes,unixepoch() now from turns where id=? and turn=?`,
+		length(cast(result as blob)) result_bytes,unixepoch() now,
+        (select count(*) from events where id=?1 and turn=?2 and kind='tool_call') tool_calls
+        from turns where id=?1 and turn=?2`,
 		id,
 		turn,
 	)
@@ -156,12 +166,7 @@ turn_progress :: proc(id, turn: string) -> Obj {
 	p["prompt_bytes"] = i64(num(t["prompt_bytes"]))
 	p["result_bytes"] = i64(num(t["result_bytes"]))
 	p["usage"] = usage_report(id, turn)
-	calls := one(
-		"select count(*) n from events where id=? and turn=? and kind='tool_call'",
-		id,
-		turn,
-	)
-	p["tool_calls"] = i64(num(calls["n"]))
+	p["tool_calls"] = i64(num(t["tool_calls"]))
 	report := one(
 		`select data from events indexed by turn_signals where ` +
 		NON_TOOL +

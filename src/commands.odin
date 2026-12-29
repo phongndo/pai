@@ -31,6 +31,8 @@ command_fields := [?]struct {
 		{
 			{"harness", .harness},
 			{"name", .text},
+			{"group", .text},
+			{"report", .flag},
 			{"key", .text},
 			{"driver", .text},
 			{"model", .text},
@@ -66,6 +68,10 @@ command_fields := [?]struct {
 		"wait",
 		{
 			{"refs", .refs},
+			{"group", .text},
+			{"brief", .flag},
+			{"all", .flag},
+			{"ready", .flag},
 			{"children", .flag},
 			{"project", .flag},
 			{"event", .text},
@@ -81,6 +87,9 @@ command_fields := [?]struct {
 			{"id", .target},
 			{"project", .flag},
 			{"grep", .text},
+			{"field", .text},
+			{"refs", .refs},
+			{"brief", .flag},
 			{"before", .text},
 			{"limit", .number},
 			{"events", .flag},
@@ -103,6 +112,8 @@ command_fields := [?]struct {
 		{
 			{"health", .flag},
 			{"summary", .flag},
+			{"checkpoint", .flag},
+			{"group", .text},
 			{"installed", .flag},
 			{"harnesses", .flag},
 			{"external", .flag},
@@ -198,6 +209,10 @@ command_schema :: proc() -> Obj {
 					param["maxLength"] = i64(128)
 				case "message", "prompt":
 					param["maxLength"] = i64(65536)
+				case "field":
+					param["enum"] = Arr{"prompt", "result"}
+				case "group":
+					param["pattern"] = "^[a-zA-Z0-9_.][a-zA-Z0-9_.-]{0,63}$"
 				case "name":
 					param["pattern"] = "^[a-zA-Z0-9_.-]{1,64}$"
 				case "before":
@@ -218,9 +233,10 @@ command_schema :: proc() -> Obj {
 		}
 		switch cmd {
 		case "read":
-			rule["oneOf"] = Arr{present("id"), present("project")}
+			rule["oneOf"] = Arr{present("id"), present("refs"), present("project")}
 			rule["allOf"] = Arr {
 				exclusive(
+					"brief",
 					"events",
 					"progress",
 					"queue",
@@ -235,6 +251,8 @@ command_schema :: proc() -> Obj {
 			rule["dependentRequired"] = Obj {
 				"project" = Arr{"grep"},
 				"before"  = Arr{"grep"},
+				"field"   = Arr{"grep"},
+				"refs"    = Arr{"progress"},
 			}
 			rule["if"] = Obj {
 				"not" = present("events"),
@@ -245,7 +263,9 @@ command_schema :: proc() -> Obj {
 		case "new":
 			rule["anyOf"] = Arr{present("harness"), present("argv")}
 			rule["allOf"] = Arr{exclusive("prompt", "from", "fork")}
-			rule["if"] = present("async")
+			rule["if"] = Obj {
+				"anyOf" = Arr{present("async"), present("report")},
+			}
 			rule["then"] = Obj {
 				"anyOf" = Arr{present("prompt"), present("from")},
 			}
@@ -255,7 +275,10 @@ command_schema :: proc() -> Obj {
 				"anyOf" = Arr{present("children"), present("siblings")},
 			}
 			rule["allOf"] = Arr {
-				exclusive("summary", "health", "external", "installed"),
+				exclusive("checkpoint", "summary", "health", "external", "installed"),
+				exclusive("checkpoint", "harnesses"),
+				exclusive("group", "health", "external", "installed"),
+				exclusive("group", "harnesses"),
 				exclusive("summary", "harnesses"),
 				exclusive("health", "children", "siblings", "external", "installed"),
 				exclusive("health", "children", "siblings", "external", "harnesses"),
@@ -271,15 +294,21 @@ command_schema :: proc() -> Obj {
 			}
 		case "wait":
 			rule["allOf"] = Arr {
-				exclusive("children", "project"),
+				exclusive("children", "project", "group"),
+				exclusive("refs", "group"),
+				exclusive("result", "commands", "group", "brief"),
+				exclusive("ready", "all", "result", "commands", "event"),
+				exclusive("ready", "all", "after"),
+				exclusive("ready", "all", "children", "project", "group"),
 				exclusive("refs", "project"),
-				exclusive("result", "commands", "after"),
-				exclusive("result", "commands", "project"),
-				exclusive("result", "commands", "event"),
-				exclusive("result", "commands", "children"),
+				exclusive("result", "commands", "brief", "after"),
+				exclusive("result", "commands", "brief", "project"),
+				exclusive("result", "commands", "brief", "event"),
+				exclusive("result", "commands", "brief", "children"),
 			}
 			rule["anyOf"] = Arr {
 				present("refs"),
+				present("group"),
 				present("project"),
 				present("children"),
 				present("event"),
@@ -301,7 +330,11 @@ command_args :: proc(o: Obj) -> ([]string, string) {
 	fields := parameters(cmd)
 	if fields == nil {return nil, "expected new, send, wait, read, stop or ls"}
 	if (cmd == "send" || cmd == "stop") && "id" not_in o {return nil, "missing session ID"}
-	if cmd == "read" && ("project" in o) == ("id" in o) {return nil, "choose id or project"}
+	if cmd == "read" &&
+	   (int("project" in o) + int("id" in o) + int("refs" in o) != 1 ||
+			   ("refs" in o &&
+					   "progress" not_in
+						   o)) {return nil, "choose id, refs with progress, or project"}
 	if cmd == "ls" &&
 	   "id" in o &&
 	   "children" not_in o &&

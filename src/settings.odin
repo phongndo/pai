@@ -255,6 +255,8 @@ capabilities :: proc(s: Row) -> Obj {
 		"wake" = "live" if live else "eligible" if can_wake(s) else "unavailable",
 		"cancel" = cancel,
 		"commands" = discovery(s),
+		"model" = s["model"],
+		"effort" = s["effort"],
 		"model_selection" = model,
 		"effort_selection" = effort,
 		"permissions" = "native_policy" if s["driver"] == "pi" else "operator_once",

@@ -86,6 +86,8 @@ The ten-second deadline covers the entire write, including partial writes.
 
 Discovery, event subscriptions and turn waits can time out with exit 4. Waiting for turns returns 0 for
 `done`, 5 for other terminal outcomes or offline work, and 6 for a live ticket.
+Batch collection returns 0 for a page of outcomes. Check each item's status.
+Blockers interrupt the batch and preserve the original targets for retry.
 An event page returns 0 even if it describes failure. The [Zsh client](src/pai.zsh)
 can fall back to the [executable](src/ipc.odin) before writing. After a lost
 mutation reply, inspect the receipt or reuse the original key.
@@ -117,6 +119,8 @@ A waits for B or C      B waits for A      C waits for A or D → allowed if D c
 64 exact target receipts. A queued target depends on its current FIFO head.
 If that head needs a decision, `ref` identifies the ticket's turn and
 `requested_ref` preserves the original target. Neither receipt is consumed.
+Represent a wait for all targets as one dependency per unfinished target.
+A wait for any ready subset needs one exit across all its targets.
 Remove each wait with at least one independent exit. When a turn has no
 remaining waits, it becomes an exit for others. Reject a new wait if its
 caller remains blocked. Old waits cannot bind to the caller's next turn.
@@ -127,6 +131,7 @@ and event subscriptions their own deadlines.
 | --- | --- |
 | [Event cursor](src/coordination.odin) | Scan after the supplied sequence → return up to 50 matches in order. A filtered subscription can advance its private scan. Persist the returned cursor only after processing the page. Replay depends on retained history. |
 | [Direct children](src/coordination.odin) | A terminal child turn marks its parent for a durable check. On the next drain or restart, emit `children.settled` if no direct child has queued or active work. Clear the candidate. Later child completions schedule another check. |
+| [Completion delivery](src/collect.odin) | Running parent opts in → subscription pinned to original parent and child turns → parent succeeds and becomes idle, child settles → consume and enqueue once in one transaction. Child cancellation or failed setup suppresses delivery. Parent interruption, disconnect or restart drops pending subscriptions. Pending reports defer idle release. |
 | [Notification](src/events.odin) | Record up to 4 KiB → emit `message.received`. No inference or wake occurs. An ordinary send enters the turn queue. |
 | [Permission](src/acp.odin) or [question](src/questions.odin) | Unique live RPC → temporary ticket → operator selects one offered one-time choice or answers the ordered questions. Withdrawal, cancellation, completion and disconnect clear tickets. Restart loses them. Duplicate live RPC IDs disconnect the worker. |
 

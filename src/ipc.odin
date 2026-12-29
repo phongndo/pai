@@ -19,21 +19,32 @@ Wire :: enum {
 	Legacy,
 	Inspect,
 	Dispatch,
+	Collect,
 }
 WIRE := [Wire]string {
 	.Legacy   = "5/",
 	.Inspect  = "6/",
 	.Dispatch = "7/",
+	.Collect  = "8/",
 }
 REMOTE_ENTRY := [Wire]string {
 	.Legacy   = "--remote-v1",
 	.Inspect  = "--remote-v2",
 	.Dispatch = "--remote-v3",
+	.Collect  = "--remote-v4",
 }
 
 // Choose the oldest peer that can express the request. Use the same
 // negotiation for the optional remote hop and for local IPC.
 prepare_wire :: proc(r: ^Request) -> Wire {
+	if r.group != "" ||
+	   r.report ||
+	   r.batch != "" ||
+	   r.field != "" ||
+	   r.mode == "--brief" ||
+	   r.mode == "--checkpoint" ||
+	   (r.cmd == "read" &&
+			   (len(r.args) > 0 || (r.turn != "" && r.mode == "--grep"))) {return .Collect}
 	if r.cmd == "ls" && r.mode == "--summary" {return .Dispatch}
 	if r.cmd == "new" {
 		if r.mode == "--async" {return .Dispatch}
@@ -61,6 +72,8 @@ unpack_wire :: proc(r: ^Request) -> bool {
 }
 
 Request :: struct {
+	group, batch, field:                   string `json:",omitempty"`,
+	report:                                bool `json:",omitempty"`,
 	name, scope, filter:                   string `json:",omitempty"`,
 	harness:                               string `json:",omitempty"`,
 	driver, fork_id:                       string `json:",omitempty"`,

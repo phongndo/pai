@@ -177,7 +177,7 @@ def codex():
             params=dict(
                 **ids,
                 tokenUsage={
-                    "total": {"inputTokens": 80, "outputTokens": 9},
+                    "total": {"inputTokens": 80, "outputTokens": 9, "cachedInputTokens": 27},
                     "last": {"totalTokens": 72},
                     "modelContextWindow": 4000,
                 },
@@ -276,7 +276,7 @@ def claude():
             subtype="success",
             stop_reason="end_turn",
             result="echo " + text,
-            usage={"input_tokens": 80, "output_tokens": 9},
+            usage={"input_tokens": 80, "output_tokens": 9, "cache_read_input_tokens": 27},
         )
 
 

@@ -4,16 +4,18 @@ package pai
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import p "core:sys/posix"
 
-VERSION :: "0.7.0"
+VERSION :: "0.8.0"
 VERSION_JSON :: `{"schema_version":1,"version":"` + VERSION + `"}`
 HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the current directory
   --host HOST                     run on an SSH host with Pai and a matching checkout
   --cwd DIR                       remote path, absolute or relative to its home
   new --host HOST NAME            returns HOST/ID for send, wait, read and stop
-  new [--name NAME] [--objective TEXT] [--key KEY] [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
+  new [--group LABEL] [--name NAME] [--objective TEXT] [--key KEY] [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
   new NAME --prompt TEXT|-         create and queue the first turn atomically
   new NAME --async --prompt TEXT   return ID:TURN before setup finishes (also --from)
+  new NAME --report --prompt TEXT   queue one paid follow-up in the managed parent on completion
   new codex --fork ID              branch a whole native Codex thread
   new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
@@ -25,14 +27,19 @@ HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the cur
   send ID --key KEY --wake TEXT    submit to a live or cleanly released worker
   send ID --resume                 load a disconnected session
   wait ID[:TURN] ... [--result] [--timeout SECONDS]   first completion or blocker
+  wait REF... [--ready | --all] [--brief] [--timeout SECONDS]   collect ready or all outcomes
+  wait --group LABEL --event completed --after SEQ   follow group events
   wait ID --after SEQ [--timeout SECONDS]   next 1..50 events, oldest first
   wait [ID] [--children | --project] [--event TYPE] [--after SEQ] [--timeout S]
   wait ID --commands [--timeout SECONDS]   wait for command discovery
   read ID[:TURN] [--limit N | --queue | --context | --capabilities | --commands | --config | --progress | --packet]
   read ID[:TURN] --events [--limit 1..50]
-  read ID|--project --grep TEXT [--limit 1..20] [--before TURN]
+  read ID[:TURN] --brief           bounded answer with size and truncation
+  read REF... --progress           inspect up to 64 workers at once
+  read ID[:TURN]|--project --grep TEXT [--field prompt|result] [--limit 1..20] [--before TURN]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   stop ID --prune KEEP             prune older settled turns after closing
+  ls [--group LABEL] [--checkpoint | --summary]    compact recovery or counts
   ls [--health]                    list sessions or check workers and limits
   ls [--children ID | --siblings ID] --summary    count states and latest outcomes
   ls --external                    native sessions last observed here
@@ -48,7 +55,7 @@ HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the cur
   --schema [commands|jsonl]        schemas for replies, stream commands or stream replies
   --shell zsh                      print the optional shell integration
 Direct drivers support codex, claude and pi. Use ls --harnesses for ACP commands.
-Use --json before the command. For --packet or --from, optionally supply
+Use --json before the command. Use --workspace DIR before a local command for a prepared isolated checkout. For --packet or --from, optionally supply
 --objective, --decisions, --artifacts and --open with short text values.`
 
 env :: proc(k: string) -> string {return os.get_env(k, context.allocator)}
@@ -107,6 +114,12 @@ parse :: proc(
 			json_mode^ = true
 			continue
 		}
+		if flag == "--group" && (r.cmd == "ls" || r.cmd == "new" || r.cmd == "wait") {
+			if r.group != "" {return {}, "duplicate --group", false}
+			r.group = take(&a) or_return
+			if !valid_name(r.group) || r.group[0] == '-' {return {}, "invalid group label", false}
+			continue
+		}
 		if (r.cmd == "new" || r.cmd == "read") && flag != "--" {
 			switch flag {
 			case "--objective":
@@ -126,6 +139,9 @@ parse :: proc(
 		switch r.cmd {
 		case "new":
 			switch flag {
+			case "--report":
+				if r.report {return {}, "duplicate --report", false}
+				r.report = true
 			case "--name":
 				if r.name != "" {return {}, "duplicate name", false}
 				r.name = take(&a) or_return
@@ -190,7 +206,9 @@ parse :: proc(
 				harness = flag
 			}
 		case "ls":
-			if flag == "--summary" && r.mode == "" && r.scope != "--external" {
+			if (flag == "--summary" || flag == "--checkpoint") &&
+			   r.mode == "" &&
+			   r.scope != "--external" {
 				r.mode = flag
 				continue
 			}
@@ -200,7 +218,8 @@ parse :: proc(
 				if r.mode != "" {return {}, "choose one list scope", false}; r.scope = flag
 			case "--children", "--siblings":
 				if r.mode != "" &&
-				   r.mode != "--summary" {return {}, "choose one list scope", false}
+				   r.mode != "--summary" &&
+				   r.mode != "--checkpoint" {return {}, "choose one list scope", false}
 				r.scope = flag
 				r.id = sender
 				if len(a) > 0 && !strings.has_prefix(a[0], "-") {
@@ -249,7 +268,9 @@ parse :: proc(
 				}
 			}
 		case "wait":
-			if (flag == "--project" || flag == "--children") && r.scope == "" {
+			if (flag == "--all" || flag == "--ready") &&
+			   r.batch ==
+				   "" {r.batch = flag} else if (flag == "--project" || flag == "--children") && r.scope == "" {
 				r.scope = flag
 			} else if flag == "--event" && r.filter == "" {
 				r.filter = take(&a) or_return
@@ -259,7 +280,7 @@ parse :: proc(
 				r.after = take(&a) or_return
 				if r.after != "0" &&
 				   !valid_turn(r.after) {return {}, "expected a nonnegative event sequence", false}
-			} else if (flag == "--commands" || flag == "--result") &&
+			} else if (flag == "--commands" || flag == "--result" || flag == "--brief") &&
 			   r.mode == "" {r.mode = flag} else if flag == "--timeout" && r.timeout == 0 {
 				value := take(&a) or_return
 				if !valid_turn(
@@ -277,6 +298,11 @@ parse :: proc(
 			}
 		case "read":
 			switch flag {
+			case "--field":
+				if r.field != "" {return {}, "duplicate --field", false}
+				r.field = take(&a) or_return
+				if r.field != "prompt" &&
+				   r.field != "result" {return {}, "expected prompt or result", false}
 			case "--limit":
 				if limit_set {return {}, "duplicate --limit", false}
 				limit_set = true
@@ -294,13 +320,16 @@ parse :: proc(
 			     "--config",
 			     "--events",
 			     "--progress",
+			     "--brief",
 			     "--packet",
 			     "--grep":
 				if r.mode != "" {return {}, "choose one read mode", false}
 				r.mode = flag
 				if flag == "--grep" {r.message = take(&a) or_return}
 			case:
-				return {}, "invalid read option", false
+				if strings.has_prefix(flag, "-") ||
+				   !valid_ref(flag) {return {}, "invalid read option", false}
+				append(&refs, flag)
 			}
 		case "stop":
 			if (flag != "--close" && flag != "--prune") ||
@@ -353,6 +382,11 @@ parse :: proc(
 			return {}, "message must be 1..65536 bytes of UTF-8 text without NUL", false
 		}
 	case "wait":
+		if r.group != "" {
+			if r.scope != "" {return {}, "use a group or a wait scope", false}
+			r.scope = "--project"
+		}
+
 		if r.scope != "" || r.filter != "" {
 			if r.mode != "" && r.mode != "--after" {return {}, "invalid event mode", false}
 			r.mode = "--after"
@@ -365,6 +399,7 @@ parse :: proc(
 		   len(refs) > 64 {return {}, "wait needs 1..64 turn references", false}
 		r.args = refs[:]
 	case "read":
+		r.args = refs[:]
 		if !limit_set {
 			if r.mode == "--events" {r.limit = 50}
 			if r.mode == "--grep" {r.limit = 5}
@@ -376,6 +411,7 @@ parse :: proc(
 	case:
 		return {}, "unknown command, see pai --help", false
 	}
+	if !valid_collection(r) {return {}, "invalid collection options", false}
 	if !local && (r.mode == "--resume" || r.mode == "--wake") {
 		return {}, "launch requires the executable", false
 	}
@@ -422,6 +458,7 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 			fmt.sbprintln(&out, str(data["status"]))
 		}
 	case "wait":
+		if "items" in data || "brief" in data {return cat(encode(data), "\n")}
 		if "result" in
 		   data {fmt.sbprintln(&out, str(data["result"]))} else if "commands" in data || "events" in data {
 			fmt.sbprintln(&out, encode(data))
@@ -429,6 +466,7 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 			fmt.sbprintln(&out, str(data["ref"]), str(data["status"]), str(data["reason"]))
 		}
 	case "ls":
+		if "checkpoint" in data {return cat(encode(data), "\n")}
 		if "summary" in data {
 			s := obj(data["summary"])
 			fmt.sbprintln(&out, s["total"].(i64), "sessions,", s["queued"].(i64), "queued")
@@ -549,7 +587,25 @@ cli :: proc(argv: []string) {
 		}
 	}
 	if len(args) > 0 && args[0] == "--json" {machine = true; args = args[1:]}
+	workspace: string
+	if len(args) > 0 && args[0] == "--workspace" {
+		if len(args) < 3 ||
+		   args[1] == "" ||
+		   env("PAI_SESSION") != "" ||
+		   env("PAI_HOOK") != "" ||
+		   !remote_verb(args[2]) {die("--workspace DIR requires a standalone local command")}
+		workspace = args[1]
+		args = args[2:]
+	}
 	host, directory := remote_options(&args)
+	if workspace != "" && host != "" {die("--workspace is local only")}
+	if len(args) == 2 && remote_verb(args[0]) && (args[1] == "--help" || args[1] == "-h") {
+		usage: [dynamic]string
+		for line in strings.split(HELP, "\n") {if strings.has_prefix(line, cat("  ", args[0], " ")) {append(&usage, strings.trim_space(line))}}
+		help := strings.join(usage[:], "\n")
+		if machine {fmt.println(encode(Obj{"schema_version" = i64(1), "version" = VERSION, "usage" = help}))} else {fmt.println(help)}
+		return
+	}
 	if host != "" &&
 	   (len(args) == 0 ||
 			   !remote_verb(args[0])) {die("expected new, send, wait, read, stop or ls")}
@@ -615,8 +671,13 @@ cli :: proc(argv: []string) {
 	   args[0] != "ls" &&
 	   args[0] != "wait" {die("hook callbacks are read-only", 1, .permission_denied)}
 	if args[0] == "install" || args[0] == "uninstall" {skill_cli(args); return}
+	if workspace != "" &&
+	   p.chdir(cs(workspace)) !=
+		   .OK {die("cannot enter prepared workspace", 3, .workspace_unavailable)}
 	cwd := os.getwd(context.allocator) or_else ""
 	if cwd == "" {die("working directory unavailable")}
+	if workspace != "" &&
+	   os.set_env("PWD", cwd) != nil {die("cannot set workspace", 3, .workspace_unavailable)}
 	if len(args) == 1 && args[0] == "--jsonl" {
 		machine = true
 		stream_commands(cwd, env("PAI_SESSION"))
@@ -629,6 +690,7 @@ cli :: proc(argv: []string) {
 		if !ok {die(why)}
 	}
 	if target := destination(&r, host); target != "" {
+		if workspace != "" {die("--workspace is local only")}
 		call_remote(target, directory, r)
 	}
 	execute_here(r)

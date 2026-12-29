@@ -144,7 +144,13 @@ codex_progress :: proc(x: ^Agent, w: ^Running, m: Obj, batch: ^bool) -> bool {
 		tokens := obj(p["tokenUsage"])
 		context_report(x, w.turn, obj(tokens["last"])["totalTokens"], tokens["modelContextWindow"])
 		usage := obj(tokens["total"])
-		native_usage(x, usage["inputTokens"], usage["outputTokens"], "thread")
+		native_usage(
+			x,
+			usage["inputTokens"],
+			usage["outputTokens"],
+			"thread",
+			usage["cachedInputTokens"],
+		)
 	case "turn/plan/updated":
 		begin_progress(batch)
 		items := make(Arr)

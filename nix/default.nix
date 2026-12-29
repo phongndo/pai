@@ -95,7 +95,7 @@ in
         }
         ''
           export HOME=$TMPDIR
-          python3 ${../tests}/test.py ${package pkgs}/bin/pai
+          python3 ${pythonSrc}/tests/test.py ${package pkgs}/bin/pai
           touch $out
         '';
   });

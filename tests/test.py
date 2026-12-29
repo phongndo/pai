@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import resource
+import runpy
 import signal
 import socket
 import sqlite3
@@ -290,7 +291,7 @@ import json, os, subprocess, sys
 from pathlib import Path
 host = Path({str(host)!r})
 assert sys.argv[-4] == '--' and sys.argv[-3] in ('mini', 'user@mini')
-assert sys.argv[-2] == 'pai' and sys.argv[-1] in ('--remote-v1','--remote-v2','--remote-v3')
+assert sys.argv[-2] == 'pai' and sys.argv[-1] in ('--remote-v1','--remote-v2','--remote-v3','--remote-v4')
 assert all(s.startswith('-') for s in sys.argv[1:-4])
 assert '-T' in sys.argv and '-oBatchMode=yes' in sys.argv
 data = sys.stdin.buffer.read()
@@ -363,6 +364,10 @@ sys.exit(run.returncode)
         assert all(e["id"] == sid for e in events)
         assert call("read", ref, "--packet")["source"] == ref
         assert call("read", ref, "--progress")["ref"] == ref
+        assert call("wait", ref, "--all", "--brief")["items"][0]["ref"] == ref
+        assert call(*prefix, "ls", "--checkpoint")["checkpoint"][0]["ref"] == ref
+        assert all(t["ref"] == ref for t in call("read", ref, "mini/@mine", "--progress")["items"])
+        call("read", ref, "local", "--progress", code=2)
         assert call(*prefix, "read", "--project", "--grep", "派")["matches"][0]["ref"] == ref
         child = call("new", "--parent", sid, "--from", ref, "agy")
         wait(child["ref"])
@@ -445,6 +450,9 @@ print -rn -- 'from stdin' | pai send "$sid" - >/dev/null
 pai wait "$sid" --timeout 5 >/dev/null
 pai stop "$sid" --close >/dev/null
 pai send "$sid" --resume >/dev/null
+[[ $(pai --json ls --checkpoint) == *'"checkpoint"'* ]]
+[[ $(pai --json read "$sid" "$sid" --progress) == *'"items"'* ]]
+[[ $(pai --json wait "$sid" --all --brief) == *'"brief"'* ]]
 # Make accidental fallback fail. No external command may launch below.
 PATH=/nonexistent
 pai --json --version
@@ -814,6 +822,9 @@ def drivers():
         usage = call("read", second, "--progress")["progress"]["usage"]
         assert usage["scope"] == {"pi": "message", "claude": "turn", "codex": "thread"}[name]
         assert (usage["input_tokens"], usage["output_tokens"]) == (80, 9)
+        if name != "pi":
+            assert usage["cache_read_tokens"] == 27
+        assert call("read", second, "--brief")["projection"] == "final"
         assert "PRIVATE" not in json.dumps(call("read", sid, "--events"))
         assert "PRIVATE" not in json.dumps(call("read", sid, "--limit", "20"))
         cursor = events[0]["seq"]
@@ -868,7 +879,7 @@ def drivers():
 
 
 def run():
-    assert call("--version")["version"] == "0.7.0"
+    assert call("--version")["version"] == "0.8.0"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
         assert all(r["sessions"] == [] for r in pool.map(lambda _: call("ls"), range(12)))
@@ -1896,6 +1907,251 @@ with open("hook-output", "a") as f:
     print("ordered asynchronous hooks, timeouts, script changes, recovery and recursion guards passed")
 
 
+def agy_usage():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "agy-usage.py"
+    reconcile = runpy.run_path(str(script))["reconcile"]
+    path = root / "transcript_full.jsonl"
+    prompt = {"type": "USER_INPUT", "content": "<USER_REQUEST>\nreview\n</USER_REQUEST>\nprivate notes"}
+    other = {"type": "USER_INPUT", "content": "<USER_REQUEST>\nother\n</USER_REQUEST>"}
+    sample = {
+        "type": "PLANNER_RESPONSE",
+        "step_index": 1,
+        "status": "DONE",
+        "input_tokens": 40,
+        "output_tokens": 4,
+        "cache_read_tokens": 30,
+        "thinking": "PRIVATE",
+        "content": "verified",
+    }
+
+    def write(rows):
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    write([other, sample, prompt, sample, dict(sample, step_index=2), other, sample])
+    counters, final = reconcile(path, "review", "Starting work...verified")
+    assert final == "verified"
+    assert counters == {
+        "scope": "turn",
+        "source": "agy_transcript",
+        "reports": 2,
+        "input_tokens": 80,
+        "output_tokens": 8,
+        "cache_read_tokens": 60,
+    }
+    for rows in (
+        [prompt, sample, prompt, sample],
+        [prompt, sample, sample],
+        [prompt, dict(sample, content="still working")],
+        [prompt, dict(sample, tool_calls=["not done"])],
+        [prompt, dict(sample, input_tokens=None)],
+        [prompt, dict(sample, output_tokens=-1)],
+        [other, sample],
+    ):
+        write(rows)
+        try:
+            reconcile(path, "review", "verified")
+        except ValueError:
+            continue
+        raise AssertionError("unexpected agy usage estimate")
+    print("agy native counter isolation, ambiguous requests and incomplete data passed")
+
+
+def collection():
+    assert call("ls", "--checkpoint")["cursor"] == "0"
+    assert "--brief" in call("wait", "--help")["usage"]
+    flags = ("--group", "review", "--name", "batch-a", "--key", "a", "--objective", "Review")
+    a = new("", *flags)
+    assert new("", *flags) == a
+    assert (
+        call("new", "--group", "other", *flags[2:], "--", sys.executable, agent, "", code=2)["error"]["code"]
+        == "key_conflict"
+    )
+    b = new("v2", "--group", "review", "--model", "large", "--effort", "high")
+    c = new()
+    first = send(a, "🛰️" * 400)
+    second = send(b, "final only")
+    wait(first)
+    wait(second)
+    batch = call("wait", first, second, "@batch-a", "--all", "--brief")
+    assert batch["remaining"] == 0 and len(batch["items"]) == 2
+    x, y = batch["items"]
+    assert {"schema_version": 1, **x} == call("read", first, "--brief")
+    assert x["truncated"] and x["projection"] == "excerpt" and len(x["brief"].encode()) <= 1024
+    assert x["brief"].startswith("echo 🛰️") and x["brief"].endswith("🛰️") and "�" not in x["brief"]
+    assert y["brief"] == "final only" and y["projection"] == "last_message" and not y["truncated"]
+    assert call("wait", second, "--result")["result"] == "one final only"
+    assert call("wait", second, "--brief") == {"schema_version": 1, **y}
+    assert call("read", b, "--brief") == {"schema_version": 1, **y}
+    stats = call("read", "@batch-a", second, c, "--progress")["items"]
+    assert [t["id"] for t in stats] == [a, b, c] and stats[2]["progress"] is None
+    assert stats[1]["model"] == "large" and stats[1]["effort"] == "high"
+    caps = call("read", b, "--capabilities")
+    assert caps["model"] == "large" and caps["effort"] == "high"
+    assert call("ls", "--group", "review", "--summary")["summary"]["total"] == 2
+    snap = call("ls", "--group", "review", "--checkpoint")
+    assert [s["ref"] for s in snap["checkpoint"]] == [second, first]
+    assert "final only" not in json.dumps(snap) and not snap["truncated"]
+    assert not call("ls", "--siblings", c, "--checkpoint")["checkpoint"]
+    assert call("ls", "--checkpoint", cwd=root)["cursor"] == "0"
+    assert call("ls", "--group", "no-such-label", "--checkpoint")["cursor"] == "0"
+    assert call("ls", "--group", "review", cwd=root)["sessions"] == []
+    call("read", a, second, "--progress", cwd=root, code=3)
+    call("read", a, b + ":" + first.split(":")[1], "--progress", code=3)
+    call("read", a, *([b] * 64), "--progress", code=2)
+    for args in [
+        ("read", a, b, "--brief"),
+        ("read", first, "--grep", "x", "--before", "5"),
+        ("wait", first, "--ready", "--result"),
+        ("wait", first, "--all", "--ready"),
+        ("ls", "--external", "--group", "review"),
+        ("ls", "--group", "bad group"),
+        ("ls", "--group", "--summary"),
+        ("ls", "--installed", "--group", "wrong"),
+    ]:
+        call(*args, code=2)
+
+    marked = send(c, "marked")
+    compact = call("wait", marked, "--brief")
+    assert compact["projection"] == "marked" and compact["brief"] == "Verified"
+    assert read(marked)["result"] == "Investigating...[[pai-final]]\nVerified"
+    other = send(c, "outside")
+    wait(other)
+    active = send(a, "hold")
+    follow = send(a, "later")
+    assert call("wait", first, active, "--ready")["remaining"] == 1
+    call("wait", first, active, "--all", "--timeout", "1", code=4)
+    snap2 = call("ls", "--group", "review", "--checkpoint")["checkpoint"][0]
+    assert snap2["active_ref"] == active and snap2["ref"] == follow and snap2["turn_status"] == "queued"
+    call("stop", active)
+    outcomes = call("wait", active, follow, "--all", "--brief")["items"]
+    assert outcomes[0]["error"]["code"] == "turn_cancelled" and outcomes[1]["brief"] == "echo later"
+    events = call(
+        "wait", "--group", "review", "--after", snap["cursor"], "--event", "completed", "--timeout", "2"
+    )
+    assert {e["id"] for e in events["events"]} == {a}
+    assert not call("read", first, "--grep", "later", "--field", "result")["matches"]
+    permission = send(a, "permission")
+    after = send(a, "after")
+    ticket = call("wait", second, after, "--all", "--brief", sender=b, code=6)
+    assert ticket["ref"] == permission and ticket["requested_ref"] == after and "request" not in ticket
+    call("send", a, "--select", ticket["ticket"], "reject_once")
+    assert call("wait", after, second, "--all")["remaining"] == 0
+    call("stop", a, "--close")
+    call("stop", a, "--prune", "1")
+    call("wait", first, "--brief", code=3)
+    assert call("wait", first, second, "--all", "--brief")["items"][0]["pruned"]
+
+    # Selecting a prepared checkout changes both the physical cwd and receipt scope.
+    ws = ("--workspace", str(root))
+    worker = call(*ws, "new", "--prompt", "isolated", "--", sys.executable, agent)
+    assert call(*ws, "wait", worker["ref"], "--brief")["brief"] == "echo isolated"
+    call("read", worker["ref"], code=3)
+    call("read", b, worker["ref"], "--progress", code=3)
+    call(*ws, "ls", sender=b, code=2)
+    call(*ws, "stop", worker["id"], "--close")
+    print("bounded collection, UTF-8, progress, group cursors, recovery and workspace scope passed")
+
+
+def reports():
+    parent = new()
+    flags = ("new", "--key", "r1", "--report", "--prompt", "child", "--", sys.executable, agent)
+    call(*flags, code=2)
+    call(*flags, sender=parent, code=2)
+    origin = send(parent, "permission")
+    ticket = wait(origin, 6)
+    child = call(*flags, sender=parent)
+    assert call(*flags, sender=parent)["ref"] == child["ref"]
+    call(*[v for v in flags if v != "--report"], sender=parent, code=2)
+    wait(child["ref"])
+    # An unrelated queued cancellation must not erase the live subscription.
+    unrelated = send(parent, "unrelated")
+    call("stop", unrelated)
+    wait(unrelated, 5)
+    assert not call("read", parent, "--queue")["refs"]
+    call("send", parent, "--select", ticket["ticket"], "allow_once")
+    wait(origin)
+    page = call("wait", child["id"], "--after", "0", "--event", "turn.reported", "--timeout", "3")
+    ref = page["events"][0]["detail"]
+    wait(ref)
+    received = read(ref)
+    assert received["sender"] == child["id"] and "echo child" in received["prompt"]
+    assert child["ref"] in received["prompt"]
+    assert call(*flags, sender=parent)["ref"] == child["ref"]
+    assert len(call("read", parent, "--limit", "20")["turns"]) == 3
+    # A cancelled assignment or startup rejection must not start inference.
+    second = send(parent, "permission")
+    blocker = wait(second, 6)
+    failed = call(
+        "new",
+        "--report",
+        "--prompt",
+        "cannot run",
+        "--",
+        sys.executable,
+        agent,
+        "authentication",
+        sender=parent,
+        code=1,
+    )
+    assert failed["error"]["code"] == "auth_required"
+    session = next(s for s in call("ls", "--checkpoint")["checkpoint"] if s["id"] == failed["id"])
+    assert session["error"] == failed["error"] and session["reason"]
+    for extra in (["--async"], []):
+        attempt = call(
+            "new",
+            *extra,
+            "--report",
+            "--prompt",
+            "hold",
+            "--",
+            sys.executable,
+            agent,
+            "unopened" if extra else "",
+            sender=parent,
+        )
+        call("stop", attempt["ref"])
+        wait(attempt["ref"], 5)
+    call("send", parent, "--select", blocker["ticket"], "allow_once")
+    wait(second)
+    assert call("read", parent)["turns"][0]["ref"] == second
+    stopped = send(parent, "hold")
+    orphan = call("new", "--report", "--prompt", "hold", "--", sys.executable, agent, sender=parent)
+    call("stop", stopped)
+    wait(stopped, 5)
+    call("stop", orphan["ref"])
+    wait(orphan["ref"], 5)
+    assert call("read", parent)["turns"][0]["ref"] == stopped
+    # An unacknowledged parent launch must never cause a second paid turn on recovery.
+    active = send(parent, "hold")
+    pending = call("new", "--report", "--prompt", "done first", "--", sys.executable, agent, sender=parent)
+    wait(pending["ref"])
+    kill()
+    assert wait(active, 5)["status"] == "uncertain"
+    call("send", parent, "--resume")
+    assert read(active)["status"] == "uncertain"
+    assert call("read", parent)["turns"][0]["ref"] == active
+    print("opt-in completion delivery, idempotence, deferred dispatch and cancellation passed")
+
+
+def idle_report():
+    state.mkdir(mode=0o700)
+    (state / "limits.json").write_text('{"idle_seconds":1}')
+    parent = new()
+    origin = send(parent, "permission")
+    approve = wait(origin, 6)
+    child = call("new", "--report", "--prompt", "permission", "--", sys.executable, agent, sender=parent)
+    ticket = wait(child["ref"], 6)
+    call("send", parent, "--select", approve["ticket"], "allow_once")
+    wait(origin)
+    # Wait past the idle deadline using a real event subscription.
+    call("wait", parent, "--event", "session.closed", "--timeout", "2", code=4)
+    call("send", child["id"], "--select", ticket["ticket"], "reject_once")
+    delivered = call("wait", child["id"], "--event", "turn.reported", "--timeout", "3")
+    wait(delivered["events"][0]["detail"])
+    call("wait", parent, "--event", "session.closed", "--timeout", "4")
+    print("pending reports defer idle release and restore it after delivery")
+
+
 def wait_graph():
     a, b, c, d = [new() for _ in range(4)]
     aa, bb, cc, dd = [send(s, "hold") for s in (a, b, c, d)]
@@ -1932,6 +2188,9 @@ def wait_graph():
         assert result["error"]["code"] == "wait_cycle"
 
     cycle(a, aa)
+    cycle(a, aa, dd, "--all")
+    with blocked(b, aa):
+        cycle(a, bb, cc, "--all")
     queued = send(a, "queued behind A")
     with blocked(a, bb, cc) as first, blocked(b, aa) as second:
         cycle(c, aa)
@@ -2028,6 +2287,9 @@ def automation():
         assert not requests.is_valid(bad), bad
     for bad in (
         {"cmd": "hook"},
+        {"cmd": "read", "refs": ["x"], "brief": True},
+        {"cmd": "read", "id": "x", "field": "result"},
+        {"cmd": "wait", "refs": ["x"], "all": True, "result": True},
         {"cmd": "read", "id": "x", "limit": 21},
         {"cmd": "send", "id": "x"},
         {"cmd": "send", "id": "x", "message": "x", "compact": True},
@@ -2077,6 +2339,20 @@ def automation():
     assert waiting == replay and waiting["status"] == running["status"] == "accepted"
     assert "native" not in waiting and "model" not in waiting
     assert call("wait", running["ref"], "--result", "--timeout", "3")["result"] == "echo go"
+    targets = [waiting["ref"], running["ref"]]
+    progress, ready, preview, checkpoint = batch(
+        [
+            ({"cmd": "read", "refs": targets, "progress": True}, 0),
+            ({"cmd": "wait", "refs": targets, "ready": True, "brief": True}, 0),
+            ({"cmd": "read", "id": running["ref"], "brief": True}, 0),
+            ({"cmd": "ls", "checkpoint": True}, 0),
+        ]
+    )
+    assert [row["ref"] for row in progress["items"]] == targets
+    (single,) = batch([({"cmd": "read", "refs": targets[-1:], "progress": True}, 0)])
+    assert [row["ref"] for row in single["items"]] == targets[-1:]
+    assert ready["remaining"] == 1 and ready["items"][0]["brief"] == preview["brief"] == "echo go"
+    assert checkpoint["checkpoint"][0]["ref"] == waiting["ref"]
     assert read(waiting["ref"])["status"] == "queued"
     assert call("stop", waiting["ref"])["status"] == "cancelled"
     assert wait(waiting["ref"], 5)["status"] == "cancelled"
@@ -2251,7 +2527,7 @@ def inspection():
     ):
         call("read", sid, *bad, code=2)
     call("read", "--project", code=2)
-    call("read", first, "--grep", "needle", code=2)
+    assert call("read", first, "--grep", "needle", "--field", "result")["matches"][0]["field"] == "result"
     stats = call("read", first, "--progress")["progress"]
     assert stats["status"] == "done" and stats["last_event"] == "done" and stats["usage"] is None
     assert stats["prompt_bytes"] == len(text.encode()) and stats["result_bytes"] == len(text.encode()) + 5
@@ -2439,6 +2715,19 @@ with tempfile.TemporaryDirectory() as tmp:
     project.mkdir()
     env = dict(os.environ, TEST_PAI=pai, PAI_HOME=str(state))
     try:
+        state = root / "collection"
+        env["PAI_HOME"] = str(state)
+        agy_usage()
+        collection()
+        kill()
+        state = root / "reports"
+        env["PAI_HOME"] = str(state)
+        reports()
+        kill()
+        state = root / "idle-report"
+        env["PAI_HOME"] = str(state)
+        idle_report()
+        kill()
         state = root / "remote-state"
         remote()
         kill()

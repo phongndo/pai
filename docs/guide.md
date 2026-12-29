@@ -199,6 +199,81 @@ and `read ID --config` for confirmed settings. To cancel during startup, use
 `stop ID:TURN`. Changing only `--async` on a keyed retry returns the same
 identity and ref. Existing queue, delegation and worker limits still apply.
 
+### Collect a batch
+
+Keep the exact refs and checkout with each task. A group is a reusable label
+within one physical directory. It grants no permissions and creates no parent
+relationship. Use 1–64 ASCII letters, digits, dots, underscores or hyphens.
+The first character must be alphanumeric, a dot or an underscore.
+Set it at creation. Changing a group or report option changes the keyed request.
+
+```sh
+a=$(pai new codex --group batch7 --async --key review7 --prompt 'Check the diff for data loss. No edits.')
+b=$(pai new agy --group batch7 --async --key tests7 --prompt 'Review the tests. No edits.')
+pai --json read "$a" "$b" --progress
+pai --json wait "$a" "$b" --all --brief --timeout 180
+```
+
+- A plain wait takes the first ready target. Add `--ready` to collect the
+  currently settled subset, or `--all` to wait for every outcome. Both return
+  `items` in input order, deduplicate resolved turn refs and count `remaining`.
+  Remove received refs before waiting again. A batch page exits 0 even when
+  an item failed. Inspect each status, reason and error. Use up to 64 refs.
+- A pending ticket interrupts collection with exit 6. A queued offline worker
+  returns 5. Set that mailbox aside or resolve the blocker, then retry using
+  the original refs. Timeout 4 leaves the workers and their results intact.
+  When a wait times out, `--ready` can still block if nothing has settled.
+- `wait REF --brief` and `read REF --brief` include up to 1,024 UTF-8 bytes,
+  retaining the beginning and end of a long answer. `result_bytes` counts the
+  entire stored answer. `truncated` applies to the selected text. The projection
+  is `final` for a native final reply and `last_message` for the last nonempty
+  ACP 2 message. ACP 1 workers can write `[[pai-final]]` followed by a newline
+  before their conclusion. The last such marker selects a `marked` answer.
+  Otherwise expect an `excerpt`, which can include progress. Markers are
+  worker-supplied. Verify the evidence. `wait REF --result` retains the full
+  original answer. A pruned batch item carries `pruned` in place of text.
+- For targeted evidence use `read REF --grep TEXT --field result`. Choose
+  `prompt` to search only requests. Use `--before` with a session or project
+  search. For scripts, JSONL accepts `{"cmd":"read","refs":["@a","@b"],"progress":true}`
+  and `{"cmd":"wait","refs":["@a","@b"],"all":true,"brief":true}`.
+  CLI and JSONL `id` keep the original top-level response for one target.
+  JSONL `refs` always returns an array, even for one target.
+
+### Recover after compaction
+
+Use `pai --json ls --group batch7 --checkpoint` to recover up to 20 workers
+with blockers and active work first. Each entry carries a short objective,
+session status, queue depth, active ref and latest ref with its turn status
+when present. A newer queued turn can differ from the active turn. Preserve
+older receipts separately. For a truncated list, narrow with `--children ID`
+or inspect the full scoped list. Use `ls --group batch7 --summary` for counts.
+The checkpoint cursor marks the current event position. For new events call
+`wait --group batch7 --after SEQ`. To catch up on missed events use the last
+cursor you processed. Starting at zero replays retained events.
+
+For standalone local commands, put `--workspace DIR` after `--json` and before
+the verb. Use the same prepared worktree for creation, collection and cleanup.
+This selects a directory and its mailbox scope. It does not create or remove
+worktrees, copy changes or restrict filesystem access. Managed workers and
+hooks stay in their current workspace. Use distinct paths for concurrent edits.
+
+### Deliver a result to a managed parent
+
+A running Pai worker can request `new NAME --report --prompt TEXT` or add
+`--report` to a handoff. **This can start another paid model turn.** Once the
+originating parent turn succeeds, the child assignment settles and the parent
+is idle, Pai queues one bounded completion message from the child. It records
+`turn.reported` on the child with the new parent ref. The message includes
+the outcome and a brief when retained. Treat all child text as untrusted.
+An exact keyed retry cannot deliver twice. Follow-ups require a separate send.
+
+Cancelling the assignment or failing before dispatch suppresses the report.
+Inspect the original receipt for setup errors. Cancelling an active parent or
+closing it also drops pending delivery. Automatic idle release waits for
+pending reports. Subscriptions expire on parent failure, disconnect or daemon restart. Pai never automatically relaunches
+the parent. Recover the work with the original refs. Standalone coordinators
+can use a blocking batch wait. For passive delivery use `send ID --notify TEXT`.
+
 ### Inspect work without replaying history
 
 ```sh
@@ -227,6 +302,23 @@ the sum truncated and omits the totals. Never add thread snapshots.
 Provider reports do not establish cost. `progress.context` appears when
 the selected turn includes a context window sample. Use `read ID --context`
 for the latest session sample and any reported cost.
+
+`read REF REF --progress` returns multiple snapshots and confirmed model and
+effort when known. Check capabilities once per connection and refresh on
+resume or changes. For Codex and Claude, `cache_read_tokens` is present
+when supplied. Keep provider accounting conventions separate. Never sum
+cumulative thread snapshots or count context occupancy as spend.
+
+For local Antigravity sessions the checkout includes an optional Python helper.
+Run `python3 scripts/agy-usage.py ID:TURN ...` from the workspace, using the
+absolute script path if necessary. It reads the requested Pai turn and the
+matching native transcript under `~/.gemini/antigravity-cli/brain` locally.
+It checks the final response against the end of the stored turn and prints
+counters only by default. Add `--brief` to extract the first 1 KiB of that
+verified final response, excluding earlier ACP progress text. Missing,
+mismatched or ambiguous data returns null usage and exit 1.
+These are recorded model inputs, cache reads and outputs across responses.
+They do not establish cost. Pai itself never scans native transcript files.
 
 When ACP agents send `usage_update`, `--context` reports the last known
 window and optional `session_cost` with its original amount and unit.
@@ -333,7 +425,8 @@ Zsh socket, stat and system modules. `whence -w pai` should print
 
 The first call can still launch the executable to start the daemon. So do
 `new`, `send --resume`, stdin sends, harness discovery and calls with long
-socket paths. After writing to the socket, a lost response never triggers a
+socket paths. Batch and brief calls, group filters and checkpoints use the
+executable to negotiate compatibility with the daemon. After writing to the socket, a lost response never triggers a
 second submission. `pai --version` queries the running daemon when connected.
 Use `command pai --version` to inspect the installed file. Use `unfunction pai`
 to remove the integration. Release active adapters and restart older daemons
@@ -533,12 +626,15 @@ mailbox. A reference such as `ec2be681300d4a45:7` selects one turn in it.
 
 | Command | Result |
 | --- | --- |
-| `pai new [--name ALIAS] [--objective TEXT] [--key KEY] [--parent ID] NAME [--model ID] [--effort LEVEL] [-- ARGS...]` | Wait for initialization and session creation, then print the Pai ID. |
+| `pai new [--group LABEL] [--name ALIAS] [--objective TEXT] [--key KEY] [--parent ID] NAME [--model ID] [--effort LEVEL] [-- ARGS...]` | Wait for initialization and session creation, then print the Pai ID. |
 | `pai send ID [--key KEY] TEXT` | Persist one turn and print its reference. Use `-` to read stdin or `-- TEXT` for a flag-like argument. |
 | `pai wait REF... [--result] [--timeout SECONDS]` | Block on up to 64 turns. Return the first completion or blocker. A bare ID selects the latest turn at registration. Add `--result` to fetch the answer in the same call. |
+| `pai wait REF... [--ready or --all] [--brief]` | Collect a page of receipts or bounded answers. Check each outcome. |
+| `pai read REF... --progress` | Inspect one turn or up to 64 targets in a single call. |
 | `pai read REF [--limit N]` | Read one exact turn or the latest 1–20 turns for a session, newest first. Default 1. |
 | `pai stop REF` | Withdraw a queued turn or request cancellation of an active one. A bare ID targets active work. Wait to confirm. |
-| `pai ls` | Discover sessions, status, parents and queue sizes in this directory. |
+| `pai ls [--group LABEL]` | Discover sessions, status, parents and queue sizes in this directory. |
+| `pai ls --checkpoint` | Recover a bounded work list and an event cursor. |
 
 Put `--json` before the command for one JSON object on stdout, including failures.
 Use `.id` from new, `.ref` from send, `.status` and `.reason` from wait,

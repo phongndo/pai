@@ -77,6 +77,7 @@ destination :: proc(r: ^Request, explicit: string) -> string {
 	}
 	switch r.cmd {
 	case "send", "read", "stop", "ls":
+		if r.cmd == "read" {for &ref in r.args {take(&ref, &host, &bare)}}
 		take(&r.id, &host, &bare)
 	case "wait":
 		for &ref in r.args {take(&ref, &host, &bare)}
@@ -165,11 +166,12 @@ qualify :: proc(data: Obj, host: string) {
 		}
 	}
 	fields(data, prefix)
-	for k in ([]string{"sessions", "turns", "workers", "events", "external", "matches"}) {
+	for k in ([]string{"sessions", "turns", "workers", "events", "external", "matches", "items", "checkpoint"}) {
 		for item in arr(data[k]) {
 			o := obj(item)
 			fields(o, prefix)
 			if k == "events" {
+				if str(o["kind"]) == "turn.reported" {o["detail"] = cat(prefix, str(o["detail"]))}
 				d := obj(o["data"])
 				if sender := str(d["sender"]); sender != "" {d["sender"] = cat(prefix, sender)}
 			}

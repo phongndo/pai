@@ -52,13 +52,7 @@ load_limits :: proc() -> bool {
 	return true
 }
 
-live_count :: proc() -> int {
-	count := 0
-	for peer in peers {
-		if x, ok := peer.(^Agent); ok && x.state != nil {count += 1}
-	}
-	return count
-}
+live_count :: proc() -> int {return len(agents)}
 
 queued_count :: proc() -> int {
 	return num(one("select count(*) n from turns where status='queued'")["n"])

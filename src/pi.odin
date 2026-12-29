@@ -178,7 +178,7 @@ pi_receive :: proc(x: ^Agent, m: Obj) {
 		if str(msg["role"]) != "assistant" {return}
 		usage := obj(msg["usage"])
 		native_usage(x, usage["input"], usage["output"], "message")
-		clear(&w.answer)
+		clear(&w.answer); w.final_start = 0
 		switch str(msg["stopReason"]) {
 		case "stop":
 			state.last = .Stopped

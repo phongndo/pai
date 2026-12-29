@@ -165,7 +165,13 @@ claude_receive :: proc(x: ^Agent, m: Obj) {
 		if str(m["session_id"]) !=
 		   x.native {disconnect(x, "missing Claude result identity"); return}
 		usage := obj(m["usage"])
-		native_usage(x, usage["input_tokens"], usage["output_tokens"], "turn")
+		native_usage(
+			x,
+			usage["input_tokens"],
+			usage["output_tokens"],
+			"turn",
+			usage["cache_read_input_tokens"],
+		)
 		success := str(m["subtype"]) == "success" && !(m["is_error"].(bool) or_else true)
 		reason := str(m["stop_reason"])
 		if !success {

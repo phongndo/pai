@@ -118,6 +118,14 @@ with tempfile.TemporaryDirectory() as directory:
             call("stop", head)
             assert call("wait", head, "--timeout", "5", code=5)["status"] == "cancelled"
             check_group("running", "queued", count)
+            snapshot = call(*scope, "--checkpoint")
+            assert len(snapshot["checkpoint"]) == min(20, count) and snapshot["truncated"] == (count > 20)
+            for start_at in range(0, count, 64):
+                active = [row[3] for row in rows[start_at : start_at + 64]]
+                stats = call("read", *active, "--progress")
+                items = stats["items"] if len(active) > 1 else [stats]
+                assert [row["ref"] for row in items] == active
+                assert all(row["progress"]["status"] == "running" for row in items)
             sessions = {s["id"]: s for s in call(*scope)["sessions"]}
             assert len(sessions) == count
             assert all(
@@ -132,6 +140,11 @@ with tempfile.TemporaryDirectory() as directory:
             check_group("offline", "queued", count)
             list(pool.map(recover, rows))
             check_group("idle", "done", 0)
+            for start_at in range(0, count, 64):
+                completed = [row[4] for row in rows[start_at : start_at + 64]]
+                items = call("wait", *completed, "--all", "--brief", "--timeout", "5")["items"]
+                assert [row["ref"] for row in items] == completed
+                assert all(row["brief"] == f"echo {i}" for i, row in enumerate(items, start_at))
             cursor = "0"
             seen = set()
             while len(seen) < count:

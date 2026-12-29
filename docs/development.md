@@ -119,6 +119,7 @@ nix flake check
 uv run --locked python tests/bench.py result/bin/pai --scale
 uv run --locked python tests/bench.py result/bin/pai --jsonl
 uv run --locked python tests/bench.py result/bin/pai --search
+uv run --locked python tests/bench.py result/bin/pai --collection
 uv run --locked python tests/bench.py result/bin/pai --memory
 uv run --locked python tests/bench.py result/bin/pai --unicode
 uv run --locked python tests/bench.py result/bin/pai --varied

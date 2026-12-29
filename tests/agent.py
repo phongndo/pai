@@ -416,6 +416,9 @@ for line in sys.stdin:
             for i in range(4000):
                 update("tool_call_update", toolCallId="tool1", status="in_progress", title=str(i))
             finish("burst done")
+        elif text == "marked":
+            chunk("Investigating...[[pai-")
+            finish("final]]\nVerified")
         elif text == "delegate":
             import subprocess
 

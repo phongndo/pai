@@ -31,7 +31,7 @@ resolve_names :: proc(c: ^Client, r: ^Request) -> bool {
 		if turn != "" {s^ = cat(s^, ":", turn)}
 		return true
 	}
-	if r.cmd == "wait" {
+	if r.cmd == "wait" || r.cmd == "read" {
 		for &ref in r.args {if !resolve_one(c, r.cwd, &ref) {return false}}
 	}
 	return(
@@ -85,7 +85,20 @@ can_delegate :: proc(c: ^Client, r: Request) -> bool {
 	return true
 }
 
-SESSION_SCOPE :: " from visible s where s.cwd=? and (?='' or s.parent=?) and s.id!=?"
+// Keep the group predicate explicit so SQLite can use the partial
+// index. Only compile-time SQL reaches the statement cache.
+scoped_sessions :: proc(r: Request, parent: string, $columns, $suffix: string) -> [dynamic]Row {
+	if r.scope != "" && parent == "" {return nil}
+	scope :: " from visible s where s.cwd=?1 and (?2='' or s.parent=?2) and s.id!=?3"
+	if r.group == "" {return query(cstring(columns + scope + suffix), r.cwd, parent, r.id)}
+	return query(
+		cstring(columns + scope + " and s.group_label!='' and s.group_label=?4" + suffix),
+		r.cwd,
+		parent,
+		r.id,
+		r.group,
+	)
+}
 
 // Group in SQLite so the wire and request arena grow with the number
 // of lifecycle states, not with tool paths, objectives or worker count.
@@ -94,16 +107,7 @@ session_summary :: proc(c: ^Client, r: Request, parent: string) {
 	total, queued := i64(0), i64(0)
 	SELECT :: `select s.status,coalesce((select status from turns where id=s.id order by turn desc limit 1),'none') latest,
         count(*) n,sum(s.queued) queued`
-	rows: [dynamic]Row
-	if r.scope == "" || parent != "" {
-		rows = query(
-			SELECT + SESSION_SCOPE + " group by s.status,latest",
-			r.cwd,
-			parent,
-			parent,
-			r.id,
-		)
-	}
+	rows := scoped_sessions(r, parent, SELECT, " group by s.status,latest")
 	for row in rows {
 		n := i64(num(row["n"]))
 		total += n
@@ -134,22 +138,18 @@ list_sessions :: proc(c: ^Client, r: Request) {
 			parent = r.id
 		case "--siblings":
 			parent = s["parent"]
-			if parent == "" &&
-			   r.mode != "--summary" {reply(c, Obj{"sessions" = make(Arr)}); return}
 		case:
 			fail(c, "invalid list scope", 2); return
 		}
 	}
+	if r.mode == "--checkpoint" {checkpoint(c, r, parent); return}
 	if r.mode == "--summary" {session_summary(c, r, parent); return}
-	rows := query(
-		`select id,name,objective,driver,parent,program,status,can_load,error reason,failure,
-        queued,active_ref,(select max(turn) from turns t where t.id=s.id) latest` +
-		SESSION_SCOPE +
+	rows := scoped_sessions(
+		r,
+		parent,
+		`select id,name,group_label,objective,driver,parent,program,status,can_load,error reason,failure,
+        queued,active_ref,(select max(turn) from turns t where t.id=s.id) latest`,
 		" order by created desc",
-		r.cwd,
-		parent,
-		parent,
-		r.id,
 	)
 	sessions := make(Arr, 0, len(rows))
 	for row in rows {append(&sessions, public_row(row))}
@@ -176,8 +176,23 @@ wait_cycle :: proc(caller: int) -> bool {
 				wake(x)
 				if _, still_waiting := x.state.(Waiting); !still_waiting {continue}
 			}
-			append(&waits, w)
-			pending[w.caller_turn] += 1
+			// A wait-all depends on every unfinished mailbox. Model it as
+			// one single-target wait per dependency in the existing fixed point.
+			if w.all {
+				for ref in w.refs {
+					id, t := ref_parts(ref)
+					if one(
+						   "select turn from turns where id=? and turn=? and status in ('queued','running','cancelling')",
+						   id,
+						   t,
+					   ) ==
+					   nil {continue}
+					edge := w
+					edge.refs = [dynamic]string{ref}
+					append(&waits, edge)
+					pending[w.caller_turn] += 1
+				}
+			} else {append(&waits, w); pending[w.caller_turn] += 1}
 		}
 	}
 
@@ -220,6 +235,7 @@ known_topic :: proc(s: string) -> bool {
 	     "turn.queued",
 	     "turn.started",
 	     "turn.completed",
+	     "turn.reported",
 	     "turn.failed",
 	     "turn.uncertain",
 	     "turn.cancelled",
@@ -259,6 +275,7 @@ watch :: proc(c: ^Client, r: Request, until: int) {
 		cwd      = keep(r.cwd),
 		scope    = keep(r.scope),
 		filter   = keep(r.filter),
+		group    = keep(r.group),
 		deadline = until,
 	}
 	wake(c, true)
@@ -268,7 +285,7 @@ poll_feed :: proc(c: ^Client, s: Observing) {
 	// watch already verified a single session's workspace. Scoped feeds
 	// must instead check each source, including native presence records.
 	SCOPE :: ` f join sources s on f.id=s.id where f.seq>? and s.cwd=? and
-        (?='--project' or s.parent=? or (f.id=? and f.event='children.settled'))`
+        (?='--project' or s.parent=? or (f.id=? and f.event='children.settled')) and (?='' or s.group_label=?)`
 	TOPIC :: ` and (case ? when 'completed' then event in ('turn.completed','turn.failed','turn.cancelled','turn.uncertain','turn.incomplete')
         when 'blocked' then event in ('permission.requested','question.requested') else event=? end)`
 	PAGE :: " order by seq limit 50"
@@ -286,7 +303,16 @@ poll_feed :: proc(c: ^Client, s: Observing) {
 			)
 		}
 	} else if s.filter == "" {
-		rows = query("select f.* from feed" + SCOPE + PAGE, s.after, s.cwd, s.scope, s.sid, s.sid)
+		rows = query(
+			"select f.* from feed" + SCOPE + PAGE,
+			s.after,
+			s.cwd,
+			s.scope,
+			s.sid,
+			s.sid,
+			s.group,
+			s.group,
+		)
 	} else {
 		rows = query(
 			"select f.* from signals_feed" + SCOPE + TOPIC + PAGE,
@@ -295,6 +321,8 @@ poll_feed :: proc(c: ^Client, s: Observing) {
 			s.scope,
 			s.sid,
 			s.sid,
+			s.group,
+			s.group,
 			s.filter,
 			s.filter,
 		)
