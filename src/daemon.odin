@@ -546,6 +546,9 @@ io_ready :: proc(peer: Peer, events: p.Poll_Event) {
 
 serve :: proc() {
 	heap = runtime.heap_allocator()
+	json.set_user_marshalers(new(map[typeid]json.User_Marshaler, heap))
+	err := json.register_user_marshaler(typeid_of(string), write_json_text)
+	assert(err == .None)
 	// Keep a small scratch block across polls. Return burst allocations
 	// directly to the OS instead of filling the process heap's free lists.
 	scratch: virtual.Arena

@@ -61,6 +61,12 @@ def rss():
     return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True))
 
 
+def cpu_seconds():
+    # ps reports cumulative CPU time as [hh:]mm:ss[.ss] on a fresh daemon.
+    elapsed = subprocess.check_output(["ps", "-o", "time=", "-p", str(pid)], text=True)
+    return sum(float(t) * 60**i for i, t in enumerate(reversed(elapsed.split(":"))))
+
+
 def shell_startup(ref):
     # Same shell, daemon, arguments and redirection for every call. The
     # integration is loaded once. No timed command runs in a subshell.
@@ -157,12 +163,13 @@ def memory():
     def fetch(ref):
         assert len(raw("read", ref)["turns"][0]["result"]) == 6 * 131072
 
+    cpu = cpu_seconds()
     start = perf_counter_ns()
     with ThreadPoolExecutor(8) as pool:
         for _ in range(4):
             list(pool.map(fetch, refs * 25))
             print("RSS after 200 more 768 KiB replies", rss(), "KiB")
-    print(f"800 reads in {(perf_counter_ns()-start)/1e9:.2f}s")
+    print(f"800 reads in {(perf_counter_ns()-start)/1e9:.2f}s, daemon CPU {cpu_seconds()-cpu:.2f}s")
     for worker in workers:
         cli("stop", worker, "--close")
     sleep(1)
@@ -170,11 +177,6 @@ def memory():
 
 
 def history():
-    def cpu_seconds():
-        # ps reports cumulative CPU time as [hh:]mm:ss[.ss] on a fresh daemon.
-        elapsed = subprocess.check_output(["ps", "-o", "time=", "-p", str(pid)], text=True)
-        return sum(float(t) * 60**i for i, t in enumerate(reversed(elapsed.split(":"))))
-
     # Exercise normal ACP ingestion and durable reads, including an old
     # turn, a missing context report and a coordinator resuming its cursor.
     worker = cli("new", "--parent", agent, "--", sys.executable, peer)["id"]

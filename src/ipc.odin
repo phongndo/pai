@@ -1,9 +1,12 @@
 package pai
 
+import "base:intrinsics"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
+import "core:io"
 import "core:os"
+import "core:simd"
 import "core:strconv"
 import "core:strings"
 import p "core:sys/posix"
@@ -40,6 +43,33 @@ num :: proc(s: string) -> int {
 	return n
 }
 dec :: proc(n: int) -> string {return fmt.tprint(n)}
+
+// Copy printable ASCII runs in one write. Keep Odin's JSON escape rules
+// for controls, delimiters, Unicode and invalid input. This also keeps
+// embedded newlines out of our line-oriented transports.
+write_json_text :: proc(w: io.Writer, value: any, _: ^json.Marshal_Options) -> json.Marshal_Error {
+	s := value.(string)
+	io.write_byte(w, '"') or_return
+	start := 0
+	for i := 0; i < len(s); {
+		if len(s) - i >= 16 {
+			v := intrinsics.unaligned_load(cast(^simd.u8x16)raw_data(s[i:]))
+			special := simd.lanes_lt(v, simd.u8x16(32)) | simd.lanes_gt(v, simd.u8x16(126)) |
+			           simd.lanes_eq(v, simd.u8x16('"')) | simd.lanes_eq(v, simd.u8x16('\\'))
+			if simd.reduce_or(special) == 0 {i += 16; continue}
+		}
+		b := s[i]
+		if b >= 32 && b < 127 && b != '"' && b != '\\' {i += 1; continue}
+		if i > start {io.write_string(w, s[start:i]) or_return}
+		r, width := utf8.decode_rune_in_string(s[i:])
+		json.write_json_escaped_rune(w, r) or_return
+		i += width
+		start = i
+	}
+	if start < len(s) {io.write_string(w, s[start:]) or_return}
+	io.write_byte(w, '"') or_return
+	return nil
+}
 
 encode :: proc(value: any) -> string {
 	b, err := json.marshal(value)

@@ -867,6 +867,13 @@ def run():
     assert short_result["truncated"] and short_result["result_truncated"]
     assert not read(large)["truncated"]
     assert read(large)["result"] == "x" * 786432
+    # Quotes, controls and multibyte text at every offset in a 16-byte
+    # block must survive both the harness pipe and single-line IPC.
+    mixed = "".join("a" * i + special + "z" * (48-i) for i in range(32)
+                    for special in ('"', "\\", "\n", "\r", "\t", "\x01", "\x7f", "派", "🚀", "e\u0301"))
+    exact = send(b, "-", stdin=mixed)
+    assert call("wait", exact, "--result")["result"] == "echo " + mixed
+    assert read(exact)["prompt"] == mixed and read(exact)["result"] == "echo " + mixed
     long_ref = send(b, "派" * 6000)
     wait(long_ref)
     assert read(b)["prompt_truncated"] and not read(long_ref)["prompt_truncated"]
