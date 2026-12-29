@@ -179,6 +179,25 @@ the prompt under that key is an error. For a handoff use `--from` alone.
 For a native fork or a slash command, create the session first and use `send`
 after checking capabilities. `--objective` by itself labels a mailbox.
 
+### Start independent workers together
+
+Add `--async` to `new --prompt` or `new --from` to get the durable turn
+reference as soon as the launch is admitted. This lets one client overlap
+setup across workers. Use ordinary `new` to wait for setup and inspect
+confirmed options immediately.
+
+```sh
+a=$(pai new agy --key queue-42 --async --prompt "Review queue ordering. No edits.")
+b=$(pai new codex --key limits-42 --async --prompt "Review worker limits. No edits.")
+pai --json wait "$a" "$b" --result --timeout 120
+```
+
+`accepted` confirms a receipt only. A setup failure such as an unsupported
+model fails the turn before the prompt runs. Check `wait` on the exact ref
+and `read ID --config` for confirmed settings. To cancel during startup, use
+`stop ID:TURN`. Changing only `--async` on a keyed retry returns the same
+identity and ref. Existing queue, delegation and worker limits still apply.
+
 ### Inspect work without replaying history
 
 ```sh
@@ -270,7 +289,8 @@ separate wait with `result` for each ref.
   workspace and identity. Only accept requests from trusted code with the
   same authority, including permission to launch arbitrary local programs.
 - Operations run in order. A wait or launch blocks subsequent records in that
-  stream. Workers run independently. Drain replies as you write or use a
+  stream. Use `"async":true` on `new` with `prompt` or `from` to overlap
+  initialization. Workers run independently. Drain replies as you write or use a
   separate stream for a long wait. A batch has no rollback. After a lost
   receipt, inspect state before retrying. Never replay an entire batch blindly.
 - For new features use matching source builds on both ends. Finish active

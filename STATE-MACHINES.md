@@ -54,6 +54,13 @@ enter **one** of the following states. `Writing` sends one reply, then the
 connection retires. Reading and writing each have a 10 s deadline. Client
 loss ends the subscription. It cannot withdraw an accepted turn.
 
+For `new --async`, commit the same session, first turn and retry receipt as
+ordinary `new`. After launch the client moves directly to `Writing`.
+The worker still performs the full setup. A retry resolves the stored ref
+before admission checks. `wait` observes the original turn, including setup
+failure or cancellation while it was queued. Client mode never changes
+the creation key signature.
+
 For a [streamed reply](src/result.odin), only `Writing` can own a result
 cursor. Pai freezes headers, turn IDs and byte lengths at request time.
 A pending turn with an empty result stays empty in that snapshot. Each

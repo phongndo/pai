@@ -15,21 +15,48 @@ import "core:unicode/utf8"
 
 // Prefix the verb so an old daemon cannot execute a newer request using
 // different semantics. No handshake or extra round trip on the hot path.
-// Existing clients omit the event limit. Use a distinct version for
-// requests an older daemon would silently misinterpret.
-WIRE :: "5/"
-EXTENDED_WIRE :: "6/"
-// Return true when an older peer cannot express this request. Otherwise
-// encode the historical default before either IPC or the remote hop.
-prepare_wire :: proc(r: ^Request) -> bool {
-	if r.cmd == "new" {return r.message != ""}
-	if r.cmd != "read" {return false}
-	if r.mode == "--events" {
-		if r.limit != 50 {return true}
-		// A version 5 daemon rejects limit > 20 and always reads 50 events.
-		r.limit = 1
+Wire :: enum {
+	Legacy,
+	Inspect,
+	Dispatch,
+}
+WIRE := [Wire]string {
+	.Legacy   = "5/",
+	.Inspect  = "6/",
+	.Dispatch = "7/",
+}
+REMOTE_ENTRY := [Wire]string {
+	.Legacy   = "--remote-v1",
+	.Inspect  = "--remote-v2",
+	.Dispatch = "--remote-v3",
+}
+
+// Choose the oldest peer that can express the request. Use the same
+// negotiation for the optional remote hop and for local IPC.
+prepare_wire :: proc(r: ^Request) -> Wire {
+	if r.cmd == "new" {
+		if r.mode == "--async" {return .Dispatch}
+		if r.message != "" {return .Inspect}
 	}
-	return r.mode == "--progress" || r.mode == "--grep"
+	if r.cmd == "read" {
+		if r.mode == "--progress" || r.mode == "--grep" {return .Inspect}
+		if r.mode == "--events" {
+			if r.limit != 50 {return .Inspect}
+			// A version 5 daemon rejects limit > 20 and always reads 50 events.
+			r.limit = 1
+		}
+	}
+	return .Legacy
+}
+
+unpack_wire :: proc(r: ^Request) -> bool {
+	for prefix, v in WIRE {
+		if !strings.has_prefix(r.cmd, prefix) {continue}
+		r.cmd = r.cmd[len(prefix):]
+		if v == .Legacy && r.cmd == "read" && r.mode == "--events" {r.limit = 50}
+		return true
+	}
+	return false
 }
 
 Request :: struct {
@@ -254,7 +281,7 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	lost := Fault.delivery_uncertain
 	if r.cmd == "read" || r.cmd == "ls" || r.cmd == "wait" {lost = .transport_error}
 	request := r
-	request.cmd = cat(EXTENDED_WIRE if prepare_wire(&request) else WIRE, r.cmd)
+	request.cmd = cat(WIRE[prepare_wire(&request)], r.cmd)
 	wire := cat(encode(request), "\n")
 	if len(wire) > MAX_FRAME {return client_error("request too large")}
 	fd := start()

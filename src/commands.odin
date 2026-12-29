@@ -39,6 +39,7 @@ command_fields := [?]struct {
 			{"from", .selector},
 			{"fork", .selector},
 			{"prompt", .text},
+			{"async", .flag},
 			{"objective", .text},
 			{"decisions", .text},
 			{"artifacts", .text},
@@ -243,6 +244,10 @@ command_schema :: proc() -> Obj {
 		case "new":
 			rule["anyOf"] = Arr{present("harness"), present("argv")}
 			rule["allOf"] = Arr{exclusive("prompt", "from", "fork")}
+			rule["if"] = present("async")
+			rule["then"] = Obj {
+				"anyOf" = Arr{present("prompt"), present("from")},
+			}
 		case "ls":
 			rule["if"] = present("id")
 			rule["then"] = Obj {

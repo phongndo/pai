@@ -36,6 +36,10 @@ packet :: proc(r: Request, ref: string) -> Obj {
 }
 
 prompt_error :: proc(r: Request) -> string {
+	if r.mode != "" && r.mode != "--async" {return "invalid launch mode"}
+	if r.mode == "--async" &&
+	   r.message == "" &&
+	   r.source == "" {return "--async requires --prompt or --from"}
 	if r.message == "" {return ""}
 	if !valid_message(r.message) ||
 	   r.source != "" ||
@@ -304,6 +308,17 @@ wait_turns :: proc(c: ^Client, r: Request) {
 	}
 }
 
+// Both launch modes share the same durable receipt. Only the point at
+// which the caller stops waiting differs. No second dispatch or retry.
+creation_reply :: proc(c: ^Client, r: Request, id, ref: string, replay: bool) {
+	if r.mode == "--async" {
+		reply(c, Obj{"id" = id, "ref" = ref, "status" = "accepted"})
+		return
+	}
+	wait_for_start(c, id, ref)
+	if replay {wake(c, true)}
+}
+
 create :: proc(c: ^Client, r: Request) {
 	if len(r.args) == 0 || (r.parent != "" && session(r.parent, r.cwd) == nil) {
 		fail(c, "invalid executable or parent in this directory", 3)
@@ -342,8 +357,7 @@ create :: proc(c: ^Client, r: Request) {
 		if receipt != nil {
 			if receipt["signature"] !=
 			   signature {fail(c, "key already used for a different session", 2, .key_conflict); return}
-			wait_for_start(c, receipt["id"], receipt["ref"])
-			wake(c, true)
+			creation_reply(c, r, receipt["id"], receipt["ref"], true)
 			return
 		}
 	}
@@ -435,7 +449,7 @@ create :: proc(c: ^Client, r: Request) {
 		reply(c, Obj{"id" = id, "ref" = ref, "status" = "failed", "error" = err}, 1)
 		return
 	}
-	wait_for_start(c, id, ref)
+	creation_reply(c, r, id, ref, false)
 }
 
 // Validate the flat IPC envelope once. A prompt, a permission answer and a

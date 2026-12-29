@@ -265,7 +265,7 @@ import json, os, subprocess, sys
 from pathlib import Path
 host = Path({str(host)!r})
 assert sys.argv[-4] == '--' and sys.argv[-3] in ('mini', 'user@mini')
-assert sys.argv[-2] == 'pai' and sys.argv[-1] in ('--remote-v1','--remote-v2')
+assert sys.argv[-2] == 'pai' and sys.argv[-1] in ('--remote-v1','--remote-v2','--remote-v3')
 assert all(s.startswith('-') for s in sys.argv[1:-4])
 assert '-T' in sys.argv and '-oBatchMode=yes' in sys.argv
 data = sys.stdin.buffer.read()
@@ -339,6 +339,10 @@ sys.exit(run.returncode)
         wait(child["ref"])
         assert child["parent"] == sid and call("ls", "--children", sid)["sessions"][0]["id"] == child["id"]
         call("stop", child["id"], "--close")
+        queued_first = call(*prefix,"new","agy","--async","--prompt","remote")
+        assert queued_first["status"] == "accepted" and queued_first["ref"].startswith(queued_first["id"] + ":")
+        assert call("wait",queued_first["ref"],"--result")["result"] == "echo remote"
+        call("stop",queued_first["id"],"--close")
         held, queued = send(sid, "hold"), send(sid, "next")
         assert call("read", sid, "--queue")["refs"] == [queued]
         assert call("wait", held, "--timeout", "1", code=4)["error"]["code"] == "wait_timeout"
@@ -1812,6 +1816,7 @@ def automation():
     commands, replies = [json.loads(subprocess.check_output([pai, "--schema", name]))
                          for name in ("commands", "jsonl")]
     conflicts = [
+        {"cmd":"new","harness":"agy","async":True},
         dict(cmd="wait", refs=[""]),dict(cmd="wait", refs=["mini/id"]),dict(cmd="wait", refs=["--project"]),
         dict(cmd="wait", children=True,project=True),dict(cmd="wait",refs=["abc"],commands=True,result=True),
         dict(cmd="ls",id="abc"),dict(cmd="ls",children=True,siblings=True),
@@ -1855,6 +1860,32 @@ def automation():
     batch([(row,2) for row in conflicts])
     assert not (state / "daemon.lock").exists()
     launch = [sys.executable, agent]
+    # An indefinitely blocked initialize must not block admitting the
+    # next job on this very same stream. No timing-based assertions.
+    slow = {"cmd":"new","argv":[*launch,"unopened"],"async":True,"key":"slow","prompt":"never run"}
+    quick = {**slow, "argv":launch, "key":"quick", "prompt":"go"}
+    waiting, running, replay = batch([(slow,0), (quick,0), (slow,0)])
+    assert waiting == replay and waiting["status"] == running["status"] == "accepted"
+    assert "native" not in waiting and "model" not in waiting
+    assert call("wait",running["ref"],"--result","--timeout","3")["result"] == "echo go"
+    assert read(waiting["ref"])["status"] == "queued"
+    assert call("stop",waiting["ref"])["status"] == "cancelled"
+    assert wait(waiting["ref"],5)["status"] == "cancelled"
+    assert call("new","--key","quick","--prompt","go","--",*launch)["ref"] == running["ref"]
+    assert len(call("read",running["id"],"--limit","5")["turns"]) == 1
+    assert call("new","--async","--key","quick","--prompt","edited","--",*launch,code=2)["error"]["code"] == "key_conflict"
+    packet = call("new","--async","--from",running["ref"],"--",*launch)
+    assert read(packet["ref"])["ref"] == packet["ref"] and wait(packet["ref"])["status"] == "done"
+    bad = call("new","--async","--model","missing","--prompt","never","--",*launch,"options")
+    assert bad["status"] == "accepted"
+    assert wait(bad["ref"],5)["error"]["code"] == "model_unsupported"
+    assert not any(e["kind"]=="running" for e in call("read",bad["ref"],"--events")["events"])
+    stuck = batch([({**slow,"key":"stranded"},0)])[0]
+    kill()
+    assert wait(stuck["ref"],5)["status"] == "failed"
+    assert batch([({**slow,"key":"stranded"},0)])[0] == stuck
+    assert wait(waiting["ref"],5)["status"] == "cancelled"
+    (project/"unopened").unlink(missing_ok=True)
     create = dict(cmd="new", argv=launch, name="one", prompt="hold", key="job", tag="held")
     issue, held, other, receipt = batch([
         (dict(cmd="new", harness="not-a-recipe", tag="missing"), 2), (create, 0),

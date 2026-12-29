@@ -13,6 +13,7 @@ HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the cur
   new --host HOST NAME            returns HOST/ID for send, wait, read and stop
   new [--name NAME] [--objective TEXT] [--key KEY] [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
   new NAME --prompt TEXT|-         create and queue the first turn atomically
+  new NAME --async --prompt TEXT   return ID:TURN before setup finishes (also --from)
   new codex --fork ID              branch a whole native Codex thread
   new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
@@ -160,6 +161,9 @@ parse :: proc(
 				r.fork_id = take(&a) or_return
 				if !valid_ref(r.fork_id) ||
 				   strings.contains(r.fork_id, ":") {return {}, "--fork takes a session ID", false}
+			case "--async":
+				if r.mode != "" {return {}, "duplicate --async", false}
+				r.mode = flag
 			case "--prompt":
 				if r.message != "" {return {}, "duplicate --prompt", false}
 				r.message = take(&a) or_return
@@ -375,7 +379,7 @@ parse :: proc(
 }
 
 render_command :: proc(r: Request) -> string {
-	if r.cmd == "new" && r.message != "" {return "prompt"}
+	if r.cmd == "new" && (r.message != "" || r.mode == "--async") {return "prompt"}
 	return r.cmd
 }
 
@@ -521,9 +525,11 @@ print_reply :: proc(cmd: string, data: Obj, code: int) -> ! {
 
 cli :: proc(argv: []string) {
 	args := argv
-	if len(args) == 1 &&
-	   (args[0] == "--remote-v1" ||
-			   args[0] == "--remote-v2") {serve_remote(args[0] == "--remote-v2"); return}
+	if len(args) == 1 {
+		for entry, version in REMOTE_ENTRY {
+			if args[0] == entry {serve_remote(version); return}
+		}
+	}
 	if len(args) > 0 && args[0] == "--json" {machine = true; args = args[1:]}
 	host, directory := remote_options(&args)
 	if host != "" &&
