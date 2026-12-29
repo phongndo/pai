@@ -59,6 +59,7 @@ Client :: struct {
 	using io: Stream,
 	shell:    Shell_Request,
 	large:    ^virtual.Arena,
+	ahead:    ^Read_Ahead,
 	state:    union {
 		Reading,
 		Starting,
@@ -276,6 +277,7 @@ drop :: proc(peer: Peer) {
 		delete(x.native, heap)
 		free(x, heap)
 	case ^Client:
+		if x.ahead != nil {ahead_readers -= 1}
 		release_large(x.large)
 		delete(x.shell.cmd, heap)
 		free(x, heap)

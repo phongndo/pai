@@ -29,6 +29,19 @@ HISTORY_BYTES :: 64 * 1024
 RESULT_CHUNK :: 28 * 1024
 Result_Block :: [RESULT_CHUNK + 1]byte
 
+// Opening a SQLite blob at a later offset walks its overflow pages
+// from the beginning. Read several windows per walk, but keep the
+// socket writes the same size and never hold the blob across poll.
+Read_Ahead :: struct {
+	turn, start, end: int,
+	data:             [4 * RESULT_CHUNK + 1]byte,
+}
+
+// Client arenas own these buffers. Limit all readers together to 1 MiB.
+// Excess readers use the ordinary stack window and never have to wait.
+AHEAD_LIMIT :: (1024 * 1024) / size_of(Read_Ahead)
+ahead_readers: int
+
 // Prune checks its entire bounded batch before the first mutation.
 // A final queued chunk no longer depends on the database.
 streaming_any :: proc(rows: []Row) -> bool {
@@ -174,14 +187,45 @@ continue_result :: proc(c: ^Client, cursor: Result_Cursor) {
 	if cursor.offset == 0 {append(&c.output, ..transmute([]byte)part.header)}
 	if part.size == 0 {queue_result(c, cursor, ""); return}
 	buf: Result_Block = ---
-	text, size, ok := result_window(part.turn, cursor.offset, buf[:])
-	if !ok || size != part.size {
+	text, ok := refill_result(c, part, cursor.offset, buf[:])
+	if !ok {
 		// Never append a second status to a partial reply. A missing
 		// terminator tells both clients that the transfer failed.
 		disconnect(c, "result changed during read", .transport_error)
 		return
 	}
 	queue_result(c, cursor, text)
+}
+
+// Return borrowed bytes from the client arena or the caller's stack.
+// A cache hit must include the lookahead byte at the next UTF-8 boundary.
+refill_result :: proc(
+	c: ^Client,
+	part: Result_Part,
+	offset: int,
+	scratch: []byte,
+) -> (
+	string,
+	bool,
+) {
+	left := part.size - offset
+	if !part.clipped && left > HISTORY_BYTES && c.ahead == nil && ahead_readers < AHEAD_LIMIT {
+		c.ahead = new(Read_Ahead, c.output.allocator)
+		ahead_readers += 1
+	}
+	window := scratch
+	if a := c.ahead; a != nil {
+		if a.turn == part.turn && offset >= a.start && offset + min(len(scratch), left) <= a.end {
+			return string(a.data[offset - a.start:a.end - a.start]), true
+		}
+		window = a.data[:]
+	}
+	text, size, ok := result_window(part.turn, offset, window)
+	if !ok || size != part.size {return "", false}
+	if a := c.ahead; a != nil {
+		a.turn, a.start, a.end = part.turn, offset, offset + len(text)
+	}
+	return text, true
 }
 
 queue_result :: proc(c: ^Client, cursor: Result_Cursor, text: string) {

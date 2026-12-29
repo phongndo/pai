@@ -1205,6 +1205,28 @@ def result_streams():
         rendered = "".join(f"{t['ref']} {t['status']} {t['reason']}\n{t['result']}\n" for t in rows)
         assert finish(plain) == rendered.encode() + b"\x000o"
     assert call("stop", sid, "--prune", "8")["count"] == 1
+    # Exhaust read-ahead capacity, then abandon half of the readers.
+    # The others must continue with the right offsets even if they
+    # switch from a stack window to a larger buffer partway through.
+    from contextlib import ExitStack
+    with ExitStack() as group:
+        clients = []
+        for i in range(18):
+            idx = i % 6 + 1
+            sock = group.enter_context(stream("--json", "wait", refs[idx], "--result"))
+            taken = bytearray()
+            while len(taken) < 65536:
+                data = sock.recv(65536 - len(taken))
+                assert data
+                taken.extend(data)
+            clients.append((sock, idx, bytes(taken)))
+        for sock, _, _ in clients[:9]:
+            sock.close()
+        for sock, idx, prefix in clients[9:]:
+            response = prefix + finish(sock)
+            assert response.endswith(b"\n\x000o")
+            expected = "".join(f"large:{idx}/{i}".ljust(131072, "x") for i in range(6))
+            assert json.loads(response[:-4])["result"] == expected
     # Inject a storage fault outside Pai in this disposable database.
     # A stalled socket must neither hold a SQLite transaction nor turn a
     # partial result into a successful reply. Other clients keep working.
