@@ -1,4 +1,4 @@
-"""Benchmark a local executable. Options: --scale, --shell, --memory, --pressure, --history, --native."""
+"""Benchmark a local executable. Options: --scale, --shell, --memory, --pressure, --pages, --history, --native."""
 import json
 import os
 from pathlib import Path
@@ -176,16 +176,21 @@ def memory():
     print("Released daemon RSS", rss(), "KiB")
 
 
-def pressure():
-    # Distinct durable answers prevent reply sharing or a single hot row
-    # from hiding the cost of slow consumers. Keep every socket open.
-    from time import sleep
+def large_answers(count):
     refs = []
-    for i in range(128):
+    for i in range(count):
         ref = raw("send", agent, f"large:{i}")["ref"]
         assert raw("wait", ref)["status"] == "done"
         refs.append(ref)
     cli("stop", agent, "--close")
+    return refs
+
+
+def pressure():
+    # Distinct durable answers prevent reply sharing or a single hot row
+    # from hiding the cost of slow consumers. Keep every socket open.
+    from time import sleep
+    refs = large_answers(128)
     sleep(1)
     print(f"Before readers {rss()} KiB")
     clients = []
@@ -210,6 +215,39 @@ def pressure():
     print(f"128 verified 768 KiB replies in {(perf_counter_ns()-start)/1e9:.3f}s")
     sleep(1)
     print(f"After readers {rss()} KiB")
+
+
+def pages():
+    from shutil import which
+    refs = large_answers(20)
+    clients = [socket.socket(socket.AF_UNIX) for _ in range(16)]
+    for sock in clients:
+        sock.settimeout(10)
+        sock.connect("pai.sock")
+    rpc(cmd="ls")  # All clients accepted by this isolated benchmark daemon.
+    request = dict(cmd="5/read", id=agent, cwd=os.getcwd(), limit=20)
+    wire = json.dumps(request).encode() + b"\n"
+    # Make every client readable in one poll batch to expose scratch peaks.
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        for sock in clients:
+            sock.sendall(wire)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    for sock in clients:
+        assert sock.recv(1) == b"0"
+    print(f"RSS with 16 history pages {rss()} KiB")
+    if sys.platform == "darwin" and which("vmmap"):
+        report = subprocess.run(["vmmap", "-summary", str(pid)], capture_output=True, text=True, timeout=5)
+        for line in report.stdout.splitlines():
+            if line.startswith("Physical footprint"):
+                print(line)
+    for sock in clients:
+        with sock, sock.makefile("rb") as f:
+            rows = json.loads(f.readline())["turns"]
+            assert [r["ref"] for r in rows] == refs[::-1]
+            for i, row in enumerate(reversed(rows)):
+                assert row["result_truncated"] and row["result"] == f"large:{i}/0".ljust(65536, "x") + "…"
 
 
 def history():
@@ -298,6 +336,9 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")
         agent = cli("new", "--", sys.executable, peer)["id"]
+        if "--pages" in sys.argv[2:]:
+            pages()
+            sys.exit(0)
         if "--pressure" in sys.argv[2:]:
             pressure()
             sys.exit(0)

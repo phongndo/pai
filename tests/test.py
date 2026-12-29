@@ -1174,7 +1174,19 @@ def result_streams():
         rendered = "".join(f"{t['ref']} {t['status']} {t['reason']}\n{t['result']}\n" for t in rows)
         assert finish(plain) == rendered.encode() + b"\x000o"
     assert call("stop", sid, "--prune", "8")["count"] == 1
-    print("streamed UTF-8 results, page snapshots, partial writes, client loss and atomic prune passed")
+    # Inject a storage fault outside Pai in this disposable database.
+    # A stalled socket must neither hold a SQLite transaction nor turn a
+    # partial result into a successful reply. Other clients keep working.
+    before = (state / "daemon.lock").read_text()
+    with stream("--json", "read", refs[-1]) as broken:
+        assert broken.recv(1) == b"{"
+        with sqlite3.connect(state / "pai.db", timeout=1) as db:
+            db.execute("update turns set result='' where turn=?", (refs[-1].split(":")[1],))
+        db.close()
+        assert b"\x00" not in finish(broken)
+    assert read(small)["result"] == "echo next"
+    assert (state / "daemon.lock").read_text() == before
+    print("streamed UTF-8 results, page snapshots, failed refills, client loss and atomic prune passed")
 
 
 def resources():
