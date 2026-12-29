@@ -664,6 +664,10 @@ def drivers():
         question = send(sid, "ask")
         blocker = wait(question, 6)
         assert blocker["status"] == "question" and "permission" not in blocker
+        before = call("read", question, "--events")["events"]
+        assert before[0]["kind"] == "question"
+        assert [(e["kind"], e["data"]["toolCallId"]) for e in reversed(before) if e["type"] == "tool"] == [
+            (k, tool) for tool in ("t0", "t1") for k in ("tool_call", "tool_call_update")]
         assert blocker["questions"][0]["choices"][1]["label"] == "No"
         assert "PRIVATE" not in json.dumps(call("wait", question, sender=sid, code=6))
         ticket = blocker["ticket"]
@@ -740,6 +744,13 @@ def drivers():
         assert wait(receipt["ref"])["status"] == "done"
         assert call("read", sid)["native"] == session["native"]
         assert call(*wake) == receipt and call("read", sid, "--capabilities")["wake"] == "live"
+        # A malformed frame immediately following tool updates must end the
+        # batch before recovery opens another transaction.
+        bad = send(sid, "bad-progress")
+        assert wait(bad, 5)["status"] == "uncertain"
+        assert [e["kind"] for e in call("read", bad, "--events")["events"]] == [
+            "uncertain", "tool_call_update", "tool_call", "tool_call_update", "tool_call", "running", "queued"]
+        assert call("send", sid, "--resume")["native"] == session["native"]
         assert wait(send(sid, "mismatch" if name == "codex" else "crash"), 5)["status"] == "uncertain"
     kill()
     env["PATH"] = original

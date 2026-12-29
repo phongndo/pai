@@ -60,9 +60,10 @@ bindings cleared after each query. Each poll
 batch uses temporary memory. Long-lived data owns its buffers. An event can
 wake [waiters](../src/mailbox.odin) for its session without querying unrelated
 mailboxes. Polling still scans connected descriptors. Worker and queue limits bound admission.
-Memory, available file descriptors and storage also limit concurrency. SQLite commits share one writer. Adjacent tool
-notifications from the same 16 KiB read share a transaction. A turn response or
-permission request ends the batch before the corresponding state transition.
+Memory, available file descriptors and storage also limit concurrency. SQLite commits share one writer.
+Adjacent ACP, Codex, Claude and Pi tool notifications from the same 16 KiB read
+share a transaction. Codex plan and token reports can join it. A response,
+permission request or malformed frame ends the batch before the state transition.
 
 ## Development and validation
 
@@ -77,6 +78,7 @@ nix flake check
 python3 tests/bench.py result/bin/pai --scale
 python3 tests/bench.py result/bin/pai --memory
 python3 tests/bench.py result/bin/pai --history
+python3 tests/bench.py result/bin/pai --native
 python3 tests/observers.py result/bin/pai  # optional installed CLIs, no model prompts
 python3 tests/scale.py result/bin/pai  # opt-in, 100 real mock processes
 ```

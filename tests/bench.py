@@ -1,9 +1,10 @@
-"""Benchmark a local executable. Options: --scale, --shell, --memory, --history."""
+"""Benchmark a local executable. Options: --scale, --shell, --memory, --history, --native."""
 import json
 import os
 from pathlib import Path
 import signal
 import socket
+import sqlite3
 from statistics import median
 import subprocess
 import sys
@@ -100,8 +101,20 @@ done
                    env=env, check=True, timeout=60)
 
 
-def burst():
-    worker = cli("new", "--", sys.executable, peer)["id"]
+def burst(driver=None):
+    if driver:
+        # Only the isolated fixture directory is on PATH during launch.
+        wrapper = Path.cwd() / driver
+        wrapper.write_text(f"#!{sys.executable}\n" + Path(peer).with_name("native.py").read_text())
+        wrapper.chmod(0o700)
+        original = env["PATH"]
+        try:
+            env["PATH"] = os.getcwd()
+            worker = cli("new", driver, "--driver", "native")["id"]
+        finally:
+            env["PATH"] = original
+    else:
+        worker = cli("new", "--", sys.executable, peer)["id"]
     ref = raw("send", agent, "quick")["ref"]
     raw("wait", ref)
     measure("Peer read, idle", lambda: raw("read", ref))
@@ -117,8 +130,17 @@ def burst():
                 samples.append((perf_counter_ns()-t)/1e6)
             assert wait.makefile("rb").readline().startswith(b"0")
         durations.append((perf_counter_ns()-start)/1e6)
-        assert raw("read", active)["turns"][0]["result"] == "burst done"
-    print(f"4001 tool events median={median(durations):.3f} ms")
+        assert raw("read", active)["turns"][0]["result"] == ("echo burst" if driver else "burst done")
+        if driver:
+            db = sqlite3.connect("file:pai.db?mode=ro", uri=True)
+            try:
+                rows = db.execute("select kind,data from events where turn=? and kind like 'tool%' order by seq",
+                                  (active.split(":")[1],))
+                assert [(k, json.loads(d)["toolCallId"]) for k, d in rows] == [
+                    (k, f"t{i}") for i in range(2000) for k in ("tool_call", "tool_call_update")]
+            finally:
+                db.close()
+    print(f"{driver or 'ACP'} {4000 if driver else 4001} tool events median={median(durations):.3f} ms")
     print(f"Peer read under load n={len(samples)} median={median(samples):.3f} ms "
           f"p95={sorted(samples)[int(len(samples)*.95)]:.3f} ms")
     cli("stop", worker, "--close")
@@ -148,8 +170,6 @@ def memory():
 
 
 def history():
-    import sqlite3
-
     def cpu_seconds():
         # ps reports cumulative CPU time as [hh:]mm:ss[.ss] on a fresh daemon.
         elapsed = subprocess.check_output(["ps", "-o", "time=", "-p", str(pid)], text=True)
@@ -240,6 +260,11 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")
         agent = cli("new", "--", sys.executable, peer)["id"]
+        if "--native" in sys.argv[2:]:
+            for driver in ("codex", "claude", "pi"):
+                burst(driver)
+            cli("stop", agent, "--close")
+            sys.exit(0)
         if "--history" in sys.argv[2:]:
             history()
             sys.exit(0)

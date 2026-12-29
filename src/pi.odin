@@ -86,6 +86,20 @@ pi_settle :: proc(x: ^Agent, state: Pi_Work) {
 	}
 }
 
+pi_progress :: proc(x: ^Agent, w: ^Running, m: Obj, batch: ^bool) -> bool {
+	kind := str(m["type"])
+	if kind != "tool_execution_start" && kind != "tool_execution_end" {return false}
+	if w.progress.(Pi_Work).compact {return true}
+	native_tool(
+		x, batch,
+		str(m["toolCallId"]),
+		str(m["toolName"]),
+		kind == "tool_execution_end",
+		m["isError"].(bool) or_else false,
+	)
+	return true
+}
+
 pi_receive :: proc(x: ^Agent, m: Obj) {
 	kind := str(m["type"])
 	if kind == "" {disconnect(x, "invalid Pi frame"); return}
@@ -158,14 +172,6 @@ pi_receive :: proc(x: ^Agent, m: Obj) {
 	if w.progress.(Pi_Work).compact {return}
 	state := &w.progress.(Pi_Work)
 	switch kind {
-	case "tool_execution_start", "tool_execution_end":
-		native_tool(
-			x,
-			str(m["toolCallId"]),
-			str(m["toolName"]),
-			kind == "tool_execution_end",
-			m["isError"].(bool) or_else false,
-		)
 	case "message_end":
 		msg := obj(m["message"])
 		if str(msg["role"]) != "assistant" {return}

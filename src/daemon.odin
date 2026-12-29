@@ -442,6 +442,28 @@ flush :: proc(peer: Peer, io: ^Stream) {
 	}
 }
 
+// A progress handler may append events, but cannot reply, disconnect or
+// transition a turn. All other frames run after the batch commits.
+record_progress :: proc(x: ^Agent, m: Obj, batch: ^bool) -> bool {
+	w := active(x)
+	if w == nil && x.driver != .acp {return false}
+	switch x.driver {
+	case .codex:
+		return codex_progress(x, w, m, batch)
+	case .claude:
+		return claude_progress(x, w, m, batch)
+	case .pi:
+		return pi_progress(x, w, m, batch)
+	case .acp:
+		return acp_progress(x, w, m, batch)
+	}
+	unreachable()
+}
+
+begin_progress :: proc(batch: ^bool) {
+	if !batch^ {query("begin"); batch^ = true}
+}
+
 read_frames :: proc(peer: Peer, io: ^Stream) {
 	buf: [16384]byte
 	n := p.read(io.fd, &buf[0], len(buf))
@@ -485,7 +507,7 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 		case ^Agent:
 			if len(line) == 0 {continue}
 			m := obj(decode(line))
-			if x.driver == .acp && tool_progress(x, m, &batch) {continue}
+			if record_progress(x, m, &batch) {continue}
 			if batch {query("commit"); batch = false}
 			if x.driver == .acp {receive(x, m)} else {native_receive(x, m)}
 			if x.state == nil {return}

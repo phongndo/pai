@@ -280,8 +280,12 @@ native_answer :: proc(x: ^Agent, text: string) -> bool {
 	return true
 }
 
-native_tool :: proc(x: ^Agent, id, name: string, ended: bool, failed := false) {
+native_tool :: proc(x: ^Agent, batch: ^bool, id, name: string, ended: bool, failed := false) {
 	if !valid_selection(id) {return}
+	// All three fields are present on native events. Only ACP patches
+	// need to distinguish absent fields from explicit nulls.
+	Tool :: struct {toolCallId, title, status: string}
+	begin_progress(batch)
 	status := "in_progress"
 	if ended {status = "failed" if failed else "completed"}
 	event(
@@ -289,7 +293,7 @@ native_tool :: proc(x: ^Agent, id, name: string, ended: bool, failed := false) {
 		dec(active(x).turn),
 		"tool_call_update" if ended else "tool_call",
 		"",
-		encode(tool_patch(Obj{"toolCallId" = id, "title" = name, "status" = status})),
+		encode(Tool{clip(id, 256), clip(name, 256), status}),
 	)
 }
 

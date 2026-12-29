@@ -300,7 +300,7 @@ update :: proc(x: ^Agent, params: Obj) {
 
 // Batch only adjacent progress notifications from this one socket read.
 // A response, permission, cancellation or bad frame always ends the batch.
-tool_progress :: proc(x: ^Agent, m: Obj, batch: ^bool) -> bool {
+acp_progress :: proc(x: ^Agent, work: ^Running, m: Obj, batch: ^bool) -> bool {
 	if str(m["method"]) != "session/update" ||
 	   "id" in m ||
 	   str(m["jsonrpc"]) != "2.0" {return false}
@@ -308,8 +308,8 @@ tool_progress :: proc(x: ^Agent, m: Obj, batch: ^bool) -> bool {
 	u := obj(params["update"])
 	kind := str(u["sessionUpdate"])
 	if kind != "tool_call" && kind != "tool_call_update" {return false}
-	if work := active(x); work != nil && str(params["sessionId"]) == x.native {
-		if !batch^ {query("begin"); batch^ = true}
+	if work != nil && str(params["sessionId"]) == x.native {
+		begin_progress(batch)
 		event(x.sid, dec(work.turn), kind, "", encode(tool_patch(u)))
 	}
 	return true

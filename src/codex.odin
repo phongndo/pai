@@ -110,20 +110,49 @@ codex_turn_id :: proc(x: ^Agent, id: string) -> bool {
 	return true
 }
 
-codex_item :: proc(x: ^Agent, item: Obj, ended: bool) {
-	kind := str(item["type"])
-	switch kind {
-	case "agentMessage":
-		if ended && str(item["phase"]) != "commentary" {native_answer(x, str(item["text"]))}
-	case "commandExecution",
-	     "fileChange",
-	     "mcpToolCall",
-	     "dynamicToolCall",
-	     "webSearch",
-	     "collabAgentToolCall":
-		status := str(item["status"])
-		native_tool(x, str(item["id"]), kind, ended, status == "failed" || status == "declined")
+codex_progress :: proc(x: ^Agent, w: ^Running, m: Obj, batch: ^bool) -> bool {
+	if "id" in m {return false}
+	p := obj(m["params"])
+	id := w.progress.(Codex_Work).id
+	if id == "" || str(p["turnId"]) != id || str(p["threadId"]) != x.native {return false}
+	method := str(m["method"])
+	switch method {
+	case "item/started", "item/completed":
+		item := obj(p["item"])
+		kind := str(item["type"])
+		switch kind {
+		case "commandExecution",
+		     "fileChange",
+		     "mcpToolCall",
+		     "dynamicToolCall",
+		     "webSearch",
+		     "collabAgentToolCall":
+			status := str(item["status"])
+			native_tool(
+				x, batch, str(item["id"]), kind,
+				method == "item/completed", status == "failed" || status == "declined",
+			)
+		case:
+			return false
+		}
+	case "thread/tokenUsage/updated":
+		begin_progress(batch)
+		tokens := obj(p["tokenUsage"])
+		context_report(x, w.turn, obj(tokens["last"])["totalTokens"], tokens["modelContextWindow"])
+		usage := obj(tokens["total"])
+		native_usage(x, usage["inputTokens"], usage["outputTokens"], "thread")
+	case "turn/plan/updated":
+		begin_progress(batch)
+		items := make(Arr)
+		for item in arr(p["plan"]) {
+			status := str(obj(item)["status"])
+			append(&items, Obj{"status" = "in_progress" if status == "inProgress" else status})
+		}
+		event(x.sid, dec(w.turn), "plan_update", "", encode(plan_progress(Obj{"entries" = items})))
+	case:
+		return false
 	}
+	return true
 }
 
 codex_done :: proc(x: ^Agent, t: Obj) {
@@ -262,21 +291,13 @@ codex_receive :: proc(x: ^Agent, m: Obj) {
 		return
 	}
 	if t.id == "" || str(p["turnId"]) != t.id {return}
-	switch method {
-	case "item/started", "item/completed":
-		codex_item(x, obj(p["item"]), method == "item/completed")
-	case "thread/tokenUsage/updated":
-		tokens := obj(p["tokenUsage"])
-		context_report(x, w.turn, obj(tokens["last"])["totalTokens"], tokens["modelContextWindow"])
-		usage := obj(tokens["total"])
-		native_usage(x, usage["inputTokens"], usage["outputTokens"], "thread")
-	case "turn/plan/updated":
-		items := make(Arr)
-		for item in arr(p["plan"]) {
-			status := str(obj(item)["status"])
-			append(&items, Obj{"status" = "in_progress" if status == "inProgress" else status})
+	// An oversized answer can disconnect the worker. Keep it outside
+	// the transaction for progress-only notifications.
+	if method == "item/completed" {
+		item := obj(p["item"])
+		if str(item["type"]) == "agentMessage" && str(item["phase"]) != "commentary" {
+			native_answer(x, str(item["text"]))
 		}
-		event(x.sid, dec(w.turn), "plan_update", "", encode(plan_progress(Obj{"entries" = items})))
 	}
 }
 

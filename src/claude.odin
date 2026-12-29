@@ -83,6 +83,35 @@ claude_control_response :: proc(x: ^Agent, r: Obj) {
 	native_ready(x, meta, models, levels)
 }
 
+claude_progress :: proc(x: ^Agent, w: ^Running, m: Obj, batch: ^bool) -> bool {
+	kind := str(m["type"])
+	if kind != "assistant" && kind != "user" {return false}
+	if id := str(m["session_id"]); id != "" && id != x.native {return false}
+	if kind == "assistant" {
+		state := &w.progress.(Claude_Work)
+		switch str(m["error"]) {
+		case "authentication_failed":
+			state.fault = .auth_required
+		case "rate_limit":
+			state.fault = .rate_limited
+		case "billing_error":
+			state.fault = .quota_exceeded
+		case:
+			state.fault = .none
+		}
+	}
+	for item in arr(obj(m["message"])["content"]) {
+		b := obj(item)
+		switch str(b["type"]) {
+		case "tool_use":
+			native_tool(x, batch, str(b["id"]), str(b["name"]), false)
+		case "tool_result":
+			native_tool(x, batch, str(b["tool_use_id"]), "", true, b["is_error"].(bool) or_else false)
+		}
+	}
+	return true
+}
+
 claude_receive :: proc(x: ^Agent, m: Obj) {
 	kind := str(m["type"])
 	if kind == "" {disconnect(x, "invalid Claude frame"); return}
@@ -122,30 +151,6 @@ claude_receive :: proc(x: ^Agent, m: Obj) {
 					},
 				),
 			)
-		}
-	case "assistant", "user":
-		if w == nil {return}
-		if kind == "assistant" {
-			state := &w.progress.(Claude_Work)
-			switch str(m["error"]) {
-			case "authentication_failed":
-				state.fault = .auth_required
-			case "rate_limit":
-				state.fault = .rate_limited
-			case "billing_error":
-				state.fault = .quota_exceeded
-			case:
-				state.fault = .none
-			}
-		}
-		for item in arr(obj(m["message"])["content"]) {
-			b := obj(item)
-			switch str(b["type"]) {
-			case "tool_use":
-				native_tool(x, str(b["id"]), str(b["name"]), false)
-			case "tool_result":
-				native_tool(x, str(b["tool_use_id"]), "", true, b["is_error"].(bool) or_else false)
-			}
 		}
 	case "result":
 		if w ==

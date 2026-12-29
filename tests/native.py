@@ -25,6 +25,32 @@ def arg(flag, default):
     return argv[argv.index(flag) + 1] if flag in argv else default
 
 
+def tools(text, **ids):
+    # A burst uses real driver frames. Short runs exercise the boundary
+    # with a request, answer or abrupt disconnect in the integration suite.
+    if text not in ("burst", "approve", "crash", "ask", "bad-progress"):
+        return
+    frames = []
+    for i in range(2000 if text == "burst" else 2):
+        tool = f"t{i}"
+        if kind == "codex":
+            item = dict(type="commandExecution", id=tool)
+            for phase in ("started", "completed"):
+                frames.append(dict(method=f"item/{phase}", params=dict(**ids, item=item)))
+        elif kind == "claude":
+            use = dict(type="tool_use", id=tool, name="Bash")
+            result = dict(type="tool_result", tool_use_id=tool)
+            frames.append(dict(type="assistant", **ids, message=dict(content=[use])))
+            frames.append(dict(type="user", **ids, message=dict(content=[result])))
+        else:
+            for phase in ("start", "end"):
+                frames.append(dict(type=f"tool_execution_{phase}", toolCallId=tool, toolName="bash"))
+    if text == "bad-progress":
+        frames.append({})
+    sys.stdout.write("".join(json.dumps(f) + "\n" for f in frames))
+    sys.stdout.flush()
+
+
 def codex():
     assert argv == ["app-server"]
     init = receive()
@@ -69,6 +95,7 @@ def codex():
             time.sleep(.08)
         out(id=m["id"], result=dict(turn=dict(id=turn, status="inProgress")))
         out(method="turn/started", params=dict(threadId=sid, turn=dict(id=turn)))
+        tools(text, **ids)
         if text == "crash":
             sys.exit()
         if text == "hold":
@@ -103,7 +130,8 @@ def codex():
         if text == "approve":
             out(method="item/commandExecution/requestApproval", id=7, params=dict(**ids, command="PRIVATE"))
             assert receive() == dict(id=7, result=dict(decision="accept"))
-        out(method="item/completed", params=dict(**ids, item=dict(type="commandExecution", id="t", command="PRIVATE")))
+        if text != "burst":
+            out(method="item/completed", params=dict(**ids, item=dict(type="commandExecution", id="t", command="PRIVATE")))
         out(method="thread/tokenUsage/updated", params=dict(**ids, tokenUsage=dict(total=dict(inputTokens=80, outputTokens=9), last=dict(totalTokens=72), modelContextWindow=4000)))
         out(method="item/completed", params=dict(**ids, item=dict(type="agentMessage", text="echo " + text)))
         out(method="item/completed", params=dict(**ids, item=dict(type="agentMessage", text="PRIVATE", phase="commentary")))
@@ -131,6 +159,7 @@ def claude():
             continue
         assert m["type"] == "user" and m["session_id"] == session
         text = m["message"]["content"]
+        tools(text, session_id=session)
         if text == "hold":
             continue
         if text == "crash":
@@ -179,6 +208,7 @@ def pi():
             text = m["message"]
             if text != "early":
                 reply(disposition="started")
+            tools(text)
             if text == "crash":
                 sys.exit()
             if text == "hold":
