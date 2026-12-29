@@ -266,6 +266,10 @@ for line in sys.stdin:
             finish(model + "/" + effort)
         elif text == "wrong-id":
             emit(id=rid + 1, result={"stopReason": "end_turn"})
+        elif text.startswith("large:"):
+            for i in range(6):
+                chunk((text + "/" + str(i)).ljust(131072, "x"))
+            finish()
         elif text in ("large", "oversized"):
             for _ in range(9 if text == "oversized" else 6):
                 chunk("x" * 131072)

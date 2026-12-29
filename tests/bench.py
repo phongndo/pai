@@ -1,4 +1,4 @@
-"""Benchmark a local executable. Options: --scale, --shell, --memory, --history, --native."""
+"""Benchmark a local executable. Options: --scale, --shell, --memory, --pressure, --history, --native."""
 import json
 import os
 from pathlib import Path
@@ -176,6 +176,42 @@ def memory():
     print("Released daemon RSS", rss(), "KiB")
 
 
+def pressure():
+    # Distinct durable answers prevent reply sharing or a single hot row
+    # from hiding the cost of slow consumers. Keep every socket open.
+    from time import sleep
+    refs = []
+    for i in range(128):
+        ref = raw("send", agent, f"large:{i}")["ref"]
+        assert raw("wait", ref)["status"] == "done"
+        refs.append(ref)
+    cli("stop", agent, "--close")
+    sleep(1)
+    print(f"Before readers {rss()} KiB")
+    clients = []
+    start = perf_counter_ns()
+    for i, ref in enumerate(refs):
+        if i % 2:
+            sock = submit(cmd="wait", args=[ref], mode="--result")
+        else:
+            sock = submit(cmd="read", id=agent, turn=ref.split(":")[1])
+        assert sock.recv(1) == b"0"
+        clients.append(sock)
+        if len(clients) in (1, 16, 64, 128):
+            print(f"RSS with {len(clients):3} slow readers {rss()} KiB")
+    measure("Socket ls with slow readers", lambda: rpc(cmd="ls"), 30)
+    for i, sock in enumerate(clients):
+        with sock, sock.makefile("rb") as f:
+            row = json.loads(f.readline())
+            if i % 2 == 0:
+                row, = row["turns"]
+            assert row["ref"] == refs[i]
+            assert row["result"] == "".join(f"large:{i}/{n}".ljust(131072, "x") for n in range(6))
+    print(f"128 verified 768 KiB replies in {(perf_counter_ns()-start)/1e9:.3f}s")
+    sleep(1)
+    print(f"After readers {rss()} KiB")
+
+
 def history():
     # Exercise normal ACP ingestion and durable reads, including an old
     # turn, a missing context report and a coordinator resuming its cursor.
@@ -262,6 +298,9 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")
         agent = cli("new", "--", sys.executable, peer)["id"]
+        if "--pressure" in sys.argv[2:]:
+            pressure()
+            sys.exit(0)
         if "--native" in sys.argv[2:]:
             for driver in ("codex", "claude", "pi"):
                 burst(driver)
