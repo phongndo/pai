@@ -35,6 +35,31 @@ packet :: proc(r: Request, ref: string) -> Obj {
 	return p
 }
 
+prompt_error :: proc(r: Request) -> string {
+	if r.message == "" {return ""}
+	if !valid_message(r.message) ||
+	   r.source != "" ||
+	   r.fork_id != "" {return "invalid prompt or conflicting --from or --fork"}
+	if command_name(r.message) != "" {return "discover slash commands before using send"}
+	return ""
+}
+
+read_error :: proc(r: Request) -> string {
+	if r.limit < 1 ||
+	   r.limit >
+		   (50 if r.mode == "--events" else 20) {return "limit must be 1..20, or 1..50 for events"}
+	if r.mode == "--grep" {
+		if r.turn != "" ||
+		   !valid_message(r.message) ||
+		   len(r.message) >
+			   256 {return "--grep needs a session or --project and 1..256 bytes of literal text"}
+		if r.after != "" && !valid_turn(r.after) {return "invalid --before cursor"}
+		if (r.scope == "--project") != (r.id == "") ||
+		   (r.scope != "" && r.scope != "--project") {return "choose one search scope"}
+	} else if r.scope != "" || r.after != "" {return "--project and --before require --grep"}
+	return ""
+}
+
 read_session :: proc(c: ^Client, r: Request, s: Row) {
 	if r.turn != "" && one("select turn from turns where id=? and turn=?", r.id, r.turn) == nil {
 		fail(c, "unknown turn", 3, .turn_not_found); return
@@ -87,7 +112,11 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 	case "--commands":
 		reply(c, command_list(s))
 	case "--events":
-		reply(c, history(r.id, r.turn))
+		reply(c, history(r.id, r.turn, r.limit))
+	case "--progress":
+		reply(c, progress(r, s))
+	case "--grep":
+		search_history(c, r)
 	case "--packet":
 		p := packet(r, cat(r.id, ":", r.turn))
 		if p == nil {
@@ -277,6 +306,7 @@ create :: proc(c: ^Client, r: Request) {
 		fail(c, "invalid executable or parent in this directory", 3)
 		return
 	}
+	if issue := prompt_error(r); issue != "" {fail(c, issue, 2); return}
 	// Serialize ordered scalar values, never a map or the launch environment.
 	signature := ""
 	if r.key != "" {
@@ -296,6 +326,7 @@ create :: proc(c: ^Client, r: Request) {
 			},
 		)
 		if r.name != "" {signature = cat(signature, ":", r.name)}
+		if r.message != "" {signature = cat(signature, ":prompt:", fingerprint(r.message))}
 		signature = fingerprint(signature)
 		receipt := one(
 			"select signature,id,ref from creations where cwd=? and sender=? and key=?",
@@ -346,16 +377,16 @@ create :: proc(c: ^Client, r: Request) {
 			); return
 		}
 	}
-	context_packet := ""
+	initial := r.message
 	if r.source != "" {
 		p := packet(r, r.source)
 		if p == nil {
 			fail(c, "need a completed local turn and packet of at most 12 KiB", 3)
 			return
 		}
-		context_packet = encode(p)
+		initial = encode(p)
 	}
-	if !admit(c, true, context_packet != "") {return}
+	if !admit(c, true, initial != "") {return}
 	id := one("select lower(hex(randomblob(8))) id")["id"]
 	query("begin")
 	query(
@@ -380,7 +411,7 @@ create :: proc(c: ^Client, r: Request) {
 	}
 	event(id, "", "created", r.parent)
 	ref := ""
-	if context_packet != "" {ref = enqueue(id, r.sender, context_packet)}
+	if initial != "" {ref = enqueue(id, r.sender, initial)}
 	if r.key !=
 	   "" {query("insert into creations values(?,?,?,?,?,?)", r.cwd, r.sender, r.key, signature, id, ref)}
 	query("commit")
@@ -571,7 +602,13 @@ handle :: proc(c: ^Client, req: Request) {
 		fail(c, "sender outside this directory", 3)
 		return
 	}
-	if r.limit < 1 || r.limit > 20 || r.timeout < 0 || r.timeout > 86400 || len(r.key) > 128 {
+	if r.cmd == "read" {
+		if issue := read_error(r); issue != "" {fail(c, issue, 2); return}
+	}
+	if (r.cmd != "read" && (r.limit < 1 || r.limit > 20)) ||
+	   r.timeout < 0 ||
+	   r.timeout > 86400 ||
+	   len(r.key) > 128 {
 		fail(c, "invalid request bounds", 2)
 		return
 	}
@@ -600,6 +637,7 @@ handle :: proc(c: ^Client, req: Request) {
 	case:
 		s: Row
 		if r.cmd == "read" {
+			if r.scope == "--project" {search_history(c, r); return}
 			s = one(
 				"select id,name,objective,parent,native,driver,fork_id,status,active_ref,queued,error reason,failure,commands,protocol,can_load,model,effort from visible left join settings using(id) where id=? and cwd=?",
 				r.id,
@@ -661,6 +699,8 @@ handle :: proc(c: ^Client, req: Request) {
 			   r.mode != "--queue" &&
 			   r.mode != "--context" &&
 			   r.mode != "--events" &&
+			   r.mode != "--progress" &&
+			   r.mode != "--grep" &&
 			   r.mode != "--packet" &&
 			   r.mode != "--capabilities" &&
 			   r.mode != "--config" &&

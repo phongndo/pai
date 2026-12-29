@@ -27,6 +27,18 @@
     "cursor": {"$ref": "#/$defs/seq"},
     "sessions": {"type": "array","items": {"$ref": "#/$defs/session"}},
     "turns": {"type": "array","items": {"$ref": "#/$defs/turn"},"maxItems": 20},
+    "progress": {"type":["object","null"],"required":["status","usage","pruned"],"properties":{
+      "status":{"type":"string"},"pruned":{"type":"boolean"},
+      "usage":{"type":["object","null"],"required":["scope"],"properties":{
+        "scope":{"enum":["message","turn","thread"]},"input_tokens":{"type":"integer","minimum":0},
+        "output_tokens":{"type":"integer","minimum":0},"truncated":{"type":"boolean"}
+      }}
+    }},
+    "matches": {"type":"array","maxItems":20,"items":{"type":"object",
+      "required":["ref","status","field","excerpt","offset_bytes","truncated"],
+      "properties":{"ref":{"$ref":"#/$defs/ref"},"field":{"enum":["prompt","result"]},
+        "excerpt":{"type":"string","maxLength":512},"offset_bytes":{"type":"integer","minimum":0},"truncated":{"type":"boolean"}}
+    }},
     "events": {"type": "array","items": {"$ref": "#/$defs/event"},"maxItems": 50},
     "external": {"type":"array","maxItems":100,"items":{"type":"object","required":["id","harness","last_event","seen"]}},
     "hooks": {"type":"array","items":{"type":"object","required":["id","event","state","pending","seq","program","timeout","last_failure","failure_seq"]}},
@@ -44,6 +56,8 @@
     "targets": {"type": "array","items": {"type": "object","required": ["target","path","status","detected","bridge_path","bridge_status","bridge_events"]}}
   },
   "dependentRequired": {
+    "matches":["before","truncated","scanned"],
+    "progress":["id","status","active_ref","queued"],
     "turns": ["id","status","active_ref","queued","driver"],
     "refs": ["id","active_ref","queued","truncated"],
     "workers": ["limits","live","closing","queued","limits_valid","dormant_here"],
@@ -76,7 +90,7 @@
     {"required": ["error"]}, {"required": ["version"]}, {"required": ["script","shell"]},
     {"required": ["external","truncated"]}, {"required": ["hooks"]}, {"required": ["sessions"]}, {"required": ["harnesses"]}, {"required": ["targets"]},
     {"required": ["status"]}, {"required": ["id","refs"]}, {"required": ["events"]},
-    {"required": ["context"]}, {"required": ["source"]}
+    {"required":["matches"]}, {"required": ["context"]}, {"required": ["source"]}
   ],
   "$defs": {
     "seq": {"type": "string","pattern": "^[1-9][0-9]*$"},

@@ -125,6 +125,9 @@ open_store :: proc() {
         create index if not exists signals on events(id,seq) where ` +
 			NON_TOOL +
 			`;
+        create index if not exists turn_signals on events(id,turn,kind) where ` +
+			NON_TOOL +
+			`;
         create index if not exists reports on events(id) where kind='context';
 		create temp table pending(ticket integer primary key, id text not null, turn integer not null, rpc text not null, params text not null, kind text not null, unique(id,rpc));
 		create unique index if not exists one_active on turns(id)

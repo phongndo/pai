@@ -18,6 +18,10 @@ if zmodload -F zsh/net/socket b:zsocket && zmodload -F zsh/stat b:zstat &&
     if [[ $target == --host || $target == */* || ( $verb == (ls|wait) && $* == */* ) ]]; then
       command pai "$@"; return
     fi
+    # Older daemons ignore explicit event limits on the shell protocol.
+    if [[ $verb == read && ${@[(Ie)--events]} != 0 && ${@[(Ie)--limit]} != 0 ]]; then
+      command pai "$@"; return
+    fi
     # Launch, stdin and discovery need the calling process.
     if [[ $verb == send && ( ${@[(Ie)--resume]} != 0 || ${@[(Ie)--wake]} != 0 || ${@[(Ie)-]} != 0 ) ||
           $verb == ls && ( ${@[(Ie)--installed]} != 0 || ${@[(Ie)--harnesses]} != 0 ) ]]; then

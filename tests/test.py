@@ -262,7 +262,7 @@ import json, os, subprocess, sys
 from pathlib import Path
 host = Path({str(host)!r})
 assert sys.argv[-4] == '--' and sys.argv[-3] in ('mini', 'user@mini')
-assert sys.argv[-2:] == ['pai', '--remote-v1']
+assert sys.argv[-2] == 'pai' and sys.argv[-1] in ('--remote-v1','--remote-v2')
 assert all(s.startswith('-') for s in sys.argv[1:-4])
 assert '-T' in sys.argv and '-oBatchMode=yes' in sys.argv
 data = sys.stdin.buffer.read()
@@ -272,7 +272,7 @@ with (host / 'calls').open('a') as log:
     print(req['cmd'], file=log)
 if os.getenv('BREAK') == 'down':
     sys.exit(255)
-run = subprocess.run([{pai!r}, '--remote-v1'], input=data, stdout=subprocess.PIPE, cwd=host,
+run = subprocess.run([{pai!r}, sys.argv[-1]], input=data, stdout=subprocess.PIPE, cwd=host,
     env=dict(PATH=str(host/'bin'), HOME=str(host), PAI_HOME={str(state)!r}))
 if os.getenv('BREAK') == 'lost':
     sys.exit(255)
@@ -329,6 +329,8 @@ sys.exit(run.returncode)
         assert sum(e["kind"] == "running" for e in events) == 1
         assert all(e["id"] == sid for e in events)
         assert call("read", ref, "--packet")["source"] == ref
+        assert call("read", ref, "--progress")["ref"] == ref
+        assert call(*prefix, "read", "--project", "--grep", "派")["matches"][0]["ref"] == ref
         child = call("new", "--parent", sid, "--from", ref, "agy")
         wait(child["ref"])
         assert child["parent"] == sid and call("ls", "--children", sid)["sessions"][0]["id"] == child["id"]
@@ -726,6 +728,9 @@ def drivers():
         assert call("wait", second, "--result", "--timeout", "5")["result"] == "echo follow"
         events = call("read", second, "--events")["events"]
         assert any(e["type"] == "usage" and e["data"]["output_tokens"] == 9 for e in events)
+        usage = call("read", second, "--progress")["progress"]["usage"]
+        assert usage["scope"] == dict(pi="message", claude="turn", codex="thread")[name]
+        assert (usage["input_tokens"], usage["output_tokens"]) == (80, 9)
         assert "PRIVATE" not in json.dumps(call("read", sid, "--events"))
         assert "PRIVATE" not in json.dumps(call("read", sid, "--limit", "20"))
         cursor = events[0]["seq"]
@@ -1785,6 +1790,67 @@ def wait_graph():
     print("closed wait-any cycles, queued dependencies, independent exits and stale callers passed")
 
 
+def inspection():
+    program = ("--", sys.executable, agent)
+    args = ("new", "--name", "review", "--key", "first", "--prompt", "-")
+    text = "🙃"*100 + "needle" + "派"*100
+    opened = call(*args, *program, stdin=text)
+    sid, first = opened["id"], opened["ref"]
+    assert wait(first)["status"] == "done"
+    assert call(*args, *program, stdin=text)["ref"] == first
+    assert call(*args, *program, stdin="different", code=2)["error"]["code"] == "key_conflict"
+    for flags in (("--from", first), ("--prompt", "again"), ("--fork", sid)):
+        call("new", "--prompt", "test", *flags, *program, code=2)
+    for invalid in ("", "/unsafe", "a"*65537, "a\0b"):
+        call("new", "--prompt", "-", *program, stdin=invalid, code=2)
+    assert len(call("read", sid, "--limit", "20")["turns"]) == 1
+    for target in (sid, first, "@review"):
+        page = call("read", target, "--events")["events"]
+        assert len(page) >= 3
+        assert call("read", target, "--events", "--limit", "1")["events"] == page[:1]
+        assert call("read", target, "--limit", "50", "--events")["events"] == page
+    for bad in (("--events","--limit","51"), ("--limit","21"), ("--grep",""), ("--grep","x"*257),
+                ("--grep","a","--before","0"), ("--before","1"), ("--progress","--limit","1")):
+        call("read", sid, *bad, code=2)
+    call("read", "--project", code=2)
+    call("read", first, "--grep", "needle", code=2)
+    stats = call("read", first, "--progress")["progress"]
+    assert stats["status"] == "done" and stats["last_event"] == "done" and stats["usage"] is None
+    assert stats["prompt_bytes"] == len(text.encode()) and stats["result_bytes"] == len(text.encode()) + 5
+    assert stats["run_seconds"] + stats["queue_seconds"] == stats["elapsed_seconds"]
+    assert "needle" not in json.dumps(stats)
+    assert not call("read", "--project", "--grep", "needle", cwd=root)["matches"]
+    call("read", sid, "--grep", "needle", cwd=root, code=3)
+    child = new()
+    assert call("read", child, "--progress")["progress"] is None
+    second = send(child, "needle2")
+    wait(second)
+    page = call("read", "--project", "--grep", "needle", "--limit", "1")
+    assert page["matches"][0]["ref"] == second and page["truncated"]
+    next_page = call("read", "--project", "--grep", "needle", "--before", page["before"])
+    match, = next_page["matches"]
+    assert not next_page["truncated"] and match["ref"] == first and match["offset_bytes"] == 400
+    assert match["truncated"] and "needle" in match["excerpt"] and match["field"] == "prompt"
+    assert call("read", "@review", "--grep", "echo")["matches"][0]["field"] == "result"
+    assert not call("read", sid, "--grep", ".*")["matches"]
+    held, queued = send(sid, "permission"), send(sid, "queued")
+    ticket = wait(held, 6)["ticket"]
+    live = call("read", sid, "--progress")
+    assert live["ref"] == held and live["progress"]["blocked_on"] == "permission"
+    assert live["progress"]["ticket"] == ticket and live["queued"] == "1"
+    assert call("read", queued, "--progress")["progress"]["status"] == "queued"
+    call("stop", held)
+    wait(held, 5)
+    wait(queued)
+    call("stop", sid, "--close")
+    call("stop", sid, "--prune", "0")
+    assert not call("read", sid, "--grep", "needle")["matches"]
+    assert call("read", first, "--progress")["progress"]["pruned"]
+    kill()
+    assert call(*args, *program, stdin=text)["ref"] == first
+    print("atomic first turns, event limits, progress and scoped literal search passed")
+
+
 def coordination():
     state.mkdir(mode=0o700)
     (state/"limits.json").write_text('{"max_depth":1,"descendants":2}')
@@ -1868,6 +1934,10 @@ with tempfile.TemporaryDirectory() as tmp:
         state = root / "wait-graph"
         env["PAI_HOME"] = str(state)
         wait_graph()
+        kill()
+        state = root / "inspection"
+        env["PAI_HOME"] = str(state)
+        inspection()
         kill()
         state = root / "coordination"
         env["PAI_HOME"] = str(state)

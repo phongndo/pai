@@ -56,17 +56,18 @@ permission_info :: proc(params: Obj) -> Obj {
 	return Obj{"title" = clip(title, 256), "choices" = choices}
 }
 
-history :: proc(id, turn: string) -> Obj {
+history :: proc(id, turn: string, limit: int) -> Obj {
 	// Keep both equality terms visible to the by_turn index. Its implicit
 	// rowid is the event sequence, so old turns need no scan or sort.
 	rows: [dynamic]Row
 	if turn == "" {
-		rows = query("select * from feed where id=? order by seq desc limit 50", id)
+		rows = query("select * from feed where id=? order by seq desc limit ?", id, dec(limit))
 	} else {
 		rows = query(
-			"select * from feed where id=? and turn=? order by seq desc limit 50",
+			"select * from feed where id=? and turn=? order by seq desc limit ?",
 			id,
 			turn,
+			dec(limit),
 		)
 	}
 	return Obj{"events" = event_rows(rows[:])}

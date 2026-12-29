@@ -15,7 +15,17 @@ import "core:unicode/utf8"
 
 // Prefix the verb so an old daemon cannot execute a newer request using
 // different semantics. No handshake or extra round trip on the hot path.
+// Existing clients omit the event limit. Use a distinct version for
+// requests an older daemon would silently misinterpret.
 WIRE :: "5/"
+EXTENDED_WIRE :: "6/"
+extended :: proc(r: Request) -> bool {
+	return(
+		(r.cmd == "new" && r.message != "") ||
+		(r.cmd == "read" &&
+				(r.mode == "--progress" || r.mode == "--events" || r.mode == "--grep")) \
+	)
+}
 Request :: struct {
 	name, scope, filter:                   string `json:",omitempty"`,
 	harness:                               string `json:",omitempty"`,
@@ -237,7 +247,7 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	lost := Fault.delivery_uncertain
 	if r.cmd == "read" || r.cmd == "ls" || r.cmd == "wait" {lost = .transport_error}
 	request := r
-	request.cmd = cat(WIRE, r.cmd)
+	request.cmd = cat(EXTENDED_WIRE if extended(r) else WIRE, r.cmd)
 	wire := cat(encode(request), "\n")
 	if len(wire) > MAX_FRAME {die("request too large")}
 	fd := start()

@@ -1,11 +1,9 @@
 #+feature dynamic-literals
 package pai
 
-import "core:c"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import p "core:sys/posix"
 
 VERSION :: "0.6.0"
 VERSION_JSON :: `{"schema_version":1,"version":"` + VERSION + `"}`
@@ -14,6 +12,7 @@ HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the cur
   --cwd DIR                       remote path, absolute or relative to its home
   new --host HOST NAME            returns HOST/ID for send, wait, read and stop
   new [--name NAME] [--objective TEXT] [--key KEY] [--driver native|acp] [--parent ID] [--from ID:TURN] NAME [--model ID] [--effort LEVEL] [-- ARG ...]
+  new NAME --prompt TEXT|-         create and queue the first turn atomically
   new codex --fork ID              branch a whole native Codex thread
   new [options] -- PROGRAM [ARG ...]   custom ACP command
   send ID [--key KEY] TEXT|-       queue a turn, print ID:TURN
@@ -28,7 +27,9 @@ HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the cur
   wait ID --after SEQ [--timeout SECONDS]   next 1..50 events, oldest first
   wait [ID] [--children | --project] [--event TYPE] [--after SEQ] [--timeout S]
   wait ID --commands [--timeout SECONDS]   wait for command discovery
-  read ID[:TURN] [--limit N | --queue | --context | --capabilities | --commands | --config | --events | --packet]
+  read ID[:TURN] [--limit N | --queue | --context | --capabilities | --commands | --config | --progress | --packet]
+  read ID[:TURN] --events [--limit 1..50]
+  read ID|--project --grep TEXT [--limit 1..20] [--before TURN]
   stop ID[:TURN] [--close]         cancel work or release an idle agent
   stop ID --prune KEEP             prune older settled turns after closing
   ls [--health]                    list sessions or check workers and limits
@@ -63,6 +64,7 @@ parse :: proc(
 	cwd, sender: string,
 	json_mode: ^bool,
 	local: bool,
+	stream := false,
 ) -> (
 	r: Request,
 	why: string,
@@ -81,7 +83,11 @@ parse :: proc(
 		return s, true
 	}
 	why = "missing argument, see pai --help"
-	if r.cmd == "send" || r.cmd == "read" || r.cmd == "stop" {
+	limit_set := false
+	if r.cmd == "read" && len(a) > 0 && a[0] == "--project" {
+		r.scope = a[0]
+		a = a[1:]
+	} else if r.cmd == "send" || r.cmd == "read" || r.cmd == "stop" {
 		r.id, r.turn = ref_parts(take(&a) or_return)
 		if !valid_ref(args[1]) {return {}, "invalid session reference", false}
 
@@ -144,8 +150,20 @@ parse :: proc(
 				r.fork_id = take(&a) or_return
 				if !valid_ref(r.fork_id) ||
 				   strings.contains(r.fork_id, ":") {return {}, "--fork takes a session ID", false}
+			case "--prompt":
+				if r.message != "" {return {}, "duplicate --prompt", false}
+				r.message = take(&a) or_return
+				if r.message == "-" {
+					if stream {return {}, "stdin is reserved for JSONL", false}
+					r.message = read_bounded(0, 65536) or_else ""
+				}
+				if !valid_message(
+					r.message,
+				) {return {}, "prompt must be 1..65536 bytes of UTF-8 text without NUL", false}
 			case "--from":
+				if r.source != "" {return {}, "duplicate --from", false}
 				r.source = take(&a) or_return
+				if r.source == "" {return {}, "empty --from", false}
 			case "--":
 				r.args = a
 				a = nil
@@ -199,17 +217,8 @@ parse :: proc(
 			case "--resume", "--compact":
 				r.mode = flag
 			case "-":
-				if !local {return {}, "stdin requires the executable", false}
-				buf := make([]byte, 65537)
-				n := 0
-				for n < len(buf) {
-					k := p.read(0, raw_data(buf[n:]), c.size_t(len(buf[n:])))
-					if k < 0 && p.errno() == .EINTR {continue}
-					if k < 0 {return {}, "stdin read failed", false}
-					if k == 0 {break}
-					n += int(k)
-				}
-				r.message = string(buf[:n])
+				if !local || stream {return {}, "stdin requires a standalone invocation", false}
+				r.message = read_bounded(0, 65536) or_else ""
 			case:
 				if flag == "--" {
 					r.message = take(&a) or_return
@@ -244,20 +253,32 @@ parse :: proc(
 				append(&refs, flag)
 			}
 		case "read":
-			if flag == "--limit" {
+			switch flag {
+			case "--limit":
+				if limit_set {return {}, "duplicate --limit", false}
+				limit_set = true
 				value := take(&a) or_return
 				if !valid_turn(value) {return {}, "limit must be a decimal number", false}
 				r.limit = num(value)
-				if r.limit < 1 || r.limit > 20 {return {}, "limit must be 1..20", false}
-			} else if r.mode == "" &&
-			   (flag == "--commands" ||
-					   flag == "--queue" ||
-					   flag == "--context" ||
-					   flag == "--capabilities" ||
-					   flag == "--config" ||
-					   flag == "--events" ||
-					   flag ==
-						   "--packet") {r.mode = flag} else {return {}, "invalid read option", false}
+			case "--before":
+				if r.after != "" {return {}, "duplicate --before", false}
+				r.after = take(&a) or_return
+				if !valid_turn(r.after) {return {}, "expected a turn number", false}
+			case "--commands",
+			     "--queue",
+			     "--context",
+			     "--capabilities",
+			     "--config",
+			     "--events",
+			     "--progress",
+			     "--packet",
+			     "--grep":
+				if r.mode != "" {return {}, "choose one read mode", false}
+				r.mode = flag
+				if flag == "--grep" {r.message = take(&a) or_return}
+			case:
+				return {}, "invalid read option", false
+			}
 		case "stop":
 			if (flag != "--close" && flag != "--prune") ||
 			   r.mode != "" ||
@@ -276,6 +297,7 @@ parse :: proc(
 	   r.mode != "--packet" {return {}, "objective needs --packet", false}
 	switch r.cmd {
 	case "new":
+		if issue := prompt_error(r); issue != "" {return {}, issue, false}
 		if r.fork_id != "" {
 			if harness != "codex" || r.driver == "acp" || r.source != "" {
 				return {}, "--fork needs native Codex and cannot accompany --from", false
@@ -319,7 +341,15 @@ parse :: proc(
 		if (len(refs) < 1 && r.scope != "--project") ||
 		   len(refs) > 64 {return {}, "wait needs 1..64 turn references", false}
 		r.args = refs[:]
-	case "read", "ls", "stop":
+	case "read":
+		if !limit_set {
+			if r.mode == "--events" {r.limit = 50}
+			if r.mode == "--grep" {r.limit = 5}
+		} else if r.mode != "" && r.mode != "--events" && r.mode != "--grep" {
+			return {}, "--limit requires history, --events or --grep", false
+		}
+		if issue := read_error(r); issue != "" {return {}, issue, false}
+	case "ls", "stop":
 	case:
 		return {}, "unknown command, see pai --help", false
 	}
@@ -327,6 +357,11 @@ parse :: proc(
 		return {}, "launch requires the executable", false
 	}
 	return r, "", true
+}
+
+render_command :: proc(r: Request) -> string {
+	if r.cmd == "new" && r.message != "" {return "prompt"}
+	return r.cmd
 }
 
 turn_header :: proc(out: ^strings.Builder, turn: Obj) {
@@ -350,6 +385,8 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 		} else {fmt.sbprintln(&out, str(data["id"]), str(data["status"]))}
 	case "new":
 		fmt.sbprintln(&out, str(data["id"]))
+	case "prompt":
+		fmt.sbprintln(&out, str(data["ref"]))
 	case "send", "stop":
 		if "count" in data {return cat(encode(data), "\n")}
 		if ref := str(data["ref"]); ref != "" && !("native" in data) {
@@ -398,7 +435,14 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 			)
 		}
 	case "read":
-		if "turns" in data {
+		if "matches" in data {
+			for v in arr(data["matches"]) {
+				m := obj(v)
+				fmt.sbprintln(&out, str(m["ref"]), str(m["field"]), encode(m["excerpt"]))
+			}
+			if cursor := str(data["before"]);
+			   cursor != "" {fmt.sbprintln(&out, "more: --before", cursor)}
+		} else if "turns" in data {
 			for t in arr(data["turns"]) {
 				v := obj(t)
 				turn_header(&out, v)
@@ -435,7 +479,7 @@ execute_here :: proc(request: Request) {
 	}
 	code, payload := call_daemon(r)
 	if machine {fmt.println(payload); os.exit(code)}
-	print_reply(r.cmd, obj(decode(payload)), code)
+	print_reply(render_command(r), obj(decode(payload)), code)
 }
 
 print_reply :: proc(cmd: string, data: Obj, code: int) -> ! {
@@ -450,7 +494,8 @@ print_reply :: proc(cmd: string, data: Obj, code: int) -> ! {
 
 cli :: proc(argv: []string) {
 	args := argv
-	if len(args) == 1 && args[0] == "--remote-v1" {serve_remote(); return}
+	if len(args) == 1 &&
+	   (args[0] == "--remote-v1" || args[0] == "--remote-v2") {serve_remote(); return}
 	if len(args) > 0 && args[0] == "--json" {machine = true; args = args[1:]}
 	host, directory := remote_options(&args)
 	if host != "" &&

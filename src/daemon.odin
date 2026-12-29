@@ -532,9 +532,11 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 			r: Request
 			if json.unmarshal_string(line, &r, .JSON) != nil {
 				fail(x, "invalid request", 2)
-			} else if !strings.has_prefix(r.cmd, WIRE) {
+			} else if !strings.has_prefix(r.cmd, WIRE) &&
+			   !strings.has_prefix(r.cmd, EXTENDED_WIRE) {
 				fail(x, "incompatible client, update Pai", 2, .daemon_incompatible)
 			} else {
+				if r.cmd == WIRE + "read" && r.mode == "--events" {r.limit = 50}
 				r.cmd = r.cmd[len(WIRE):]
 				handle(x, r)
 			}

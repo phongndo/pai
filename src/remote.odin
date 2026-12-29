@@ -163,7 +163,7 @@ qualify :: proc(data: Obj, host: string) {
 		}
 	}
 	fields(data, prefix)
-	for k in ([]string{"sessions", "turns", "workers", "events", "external"}) {
+	for k in ([]string{"sessions", "turns", "workers", "events", "external", "matches"}) {
 		for item in arr(data[k]) {
 			o := obj(item)
 			fields(o, prefix)
@@ -201,7 +201,7 @@ call_remote :: proc(host, dir: string, request: Request) -> ! {
 		"--",
 		cs(host),
 		"pai",
-		"--remote-v1",
+		"--remote-v2" if extended(r) else "--remote-v1",
 		nil,
 	}
 	pair: [2]p.FD
@@ -244,7 +244,7 @@ call_remote :: proc(host, dir: string, request: Request) -> ! {
 			if (data["schema_version"].(i64) or_else 0) == 1 {
 				qualify(data, host)
 				data["host"] = host
-				print_reply(r.cmd, data, code)
+				print_reply(render_command(r), data, code)
 			}
 		}
 		if code == 127 {die("SSH or remote pai not found on PATH", 1, .executable_not_found)}
