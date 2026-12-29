@@ -224,30 +224,29 @@ watch :: proc(c: ^Client, r: Request, until: int) {
 }
 
 poll_feed :: proc(c: ^Client, s: Observing) {
+	// watch already verified a single session's workspace. Scoped feeds
+	// must instead check each source, including native presence records.
+	SCOPE :: ` f join sources s on f.id=s.id where f.seq>? and s.cwd=? and
+        (?='--project' or s.parent=? or (f.id=? and f.event='children.settled'))`
+	TOPIC :: ` and (case ? when 'completed' then event in ('turn.completed','turn.failed','turn.cancelled','turn.uncertain','turn.incomplete')
+        when 'blocked' then event in ('permission.requested','question.requested') else event=? end)`
+	PAGE :: " order by seq limit 50"
 	rows: [dynamic]Row
-	if s.scope == "" && s.filter == "" {
-		rows = query(
-			"select * from feed where id=? and seq>? order by seq limit 50",
-			s.sid,
-			s.after,
-		)
+	if s.scope == "" {
+		if s.filter == "" {
+			rows = query("select * from feed where id=? and seq>?" + PAGE, s.sid, s.after)
+		} else {
+			rows = query(
+				"select * from signals_feed where id=? and seq>?" + TOPIC + PAGE,
+				s.sid, s.after, s.filter, s.filter,
+			)
+		}
+	} else if s.filter == "" {
+		rows = query("select f.* from feed" + SCOPE + PAGE, s.after, s.cwd, s.scope, s.sid, s.sid)
 	} else {
 		rows = query(
-			`select f.* from feed f join sources s on f.id=s.id
-          where f.seq>? and s.cwd=? and
-          (case ? when '--project' then 1 when '--children' then
-              (s.parent=? or (f.id=? and f.event='children.settled')) else f.id=? end)
-          and (case ? when '' then 1 when 'completed' then f.event in ('turn.completed','turn.failed','turn.cancelled','turn.uncertain','turn.incomplete')
-              when 'blocked' then f.event in ('permission.requested','question.requested') else f.event=? end)
-          order by f.seq limit 50`,
-			s.after,
-			s.cwd,
-			s.scope,
-			s.sid,
-			s.sid,
-			s.sid,
-			s.filter,
-			s.filter,
+			"select f.* from signals_feed" + SCOPE + TOPIC + PAGE,
+			s.after, s.cwd, s.scope, s.sid, s.sid, s.filter, s.filter,
 		)
 	}
 	if len(rows) > 0 {

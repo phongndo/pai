@@ -32,6 +32,10 @@ statements: map[string]rawptr
 Row :: map[string]string
 cs :: strings.clone_to_cstring
 
+// Tool progress remains in the full feed. No named subscription or hook
+// matches it. Use the identical predicate for SQLite's partial index.
+NON_TOOL :: "kind not in ('tool_call','tool_call_update')"
+
 // Stop on storage failure. Never issue a prompt if its dispatch cannot be committed.
 check_db :: proc(rc: c.int) {
 	if rc != 0 {
@@ -113,6 +117,8 @@ open_store :: proc() {
 		create table if not exists notices(id text, sender text, key text, seq integer, primary key(id,sender,key));
         create index if not exists by_turn on events(id,turn);
         create index if not exists timeline on events(id,seq);
+        create index if not exists signals on events(id,seq) where ` + NON_TOOL + `;
+        create index if not exists reports on events(id) where kind='context';
 		create temp table pending(ticket integer primary key, id text not null, turn integer not null, rpc text not null, params text not null, kind text not null, unique(id,rpc));
 		create unique index if not exists one_active on turns(id)
 			where status in ('running','cancelling');
@@ -186,6 +192,7 @@ open_store :: proc() {
             when 'permission' then 'permission.requested' when 'question' then 'question.requested'
             when 'notification' then 'message.received' when 'children_settled' then 'children.settled'
             else kind end event from events e;
+        create temp view signals_feed as select * from feed where ` + NON_TOOL + `;
         create table if not exists hooks(id integer primary key autoincrement,
             cwd text,topic text,program text,digest text,timeout integer,
             state text default 'ready',seq integer default 0,last_failure text default '',failure_seq integer default 0,

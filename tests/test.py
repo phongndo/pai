@@ -1013,6 +1013,12 @@ def run():
     seqs = [int(e["seq"]) for e in first["events"] + second["events"]]
     assert seqs == sorted(set(seqs))
     latest = call("read", mailbox, "--events")["events"][0]["seq"]
+    # A named wait can skip the entire tool stream. The same cursor on
+    # an unfiltered project wait must still see those updates in order.
+    page = call("wait", mailbox, "--event", "completed", "--after", first["cursor"], "--timeout", "1")
+    assert page["cursor"] == latest and [e["event"] for e in page["events"]] == ["turn.completed"]
+    assert call("wait", "--project", "--after", first["cursor"], "--timeout", "1")["events"] == second["events"]
+    assert call("read", mailbox, "--context")["context"] is None
     call("wait", mailbox, "--after", latest, "--timeout", "1", code=4)
     with sqlite3.connect(state / "pai.db") as db:
         events = db.execute("select kind,data from events where turn=? order by seq",
@@ -1541,6 +1547,9 @@ def coordination():
     wait(held, 5)
     settled = call("wait", "@lead", "--event", "children.settled", "--timeout", "2")
     assert len(settled["events"]) == 1
+    children = call("wait", "@lead", "--children", "--after", "0", "--timeout", "2")["events"]
+    assert [e for e in children if e["id"] == parent] == settled["events"]
+    assert {e["id"] for e in children} == {parent, a, b}
     call("stop", a, "--close")
     call("send", a, "--key", "bad", "--wake", "cancelled", code=1)
     call("send", a, "--resume")
