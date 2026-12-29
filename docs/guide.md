@@ -153,11 +153,8 @@ def pai(*args, text=None):
                        capture_output=True)
     return p.returncode, json.loads(p.stdout)
 
-code, worker = pai("new", "codex", "--key", "reviewer-42", "--driver", "native")
-if code:
-    raise SystemExit(worker["error"]["code"])
-code, receipt = pai("send", worker["id"], "--key", "review-42", "-",
-                    text="Review src/store.odin. No edits. Cite lines.")
+code, receipt = pai("new", "codex", "--key", "reviewer-42", "--prompt", "-",
+                    text="Review src/store.odin. No edits. Return a brief verdict and line references.")
 if code:
     raise SystemExit(receipt["error"]["code"])
 ref = receipt["ref"]
@@ -174,13 +171,99 @@ Keep `ref` when a wait times out and wait again. A turn retry key is local to a
 session and sender. A creation key is local to a workspace and sender. Persist the worker ID with the key when retrying a send.
 Use `stop ID --close` when finished with a live worker.
 
-For progress, call `pai --json wait ID --after 0 --timeout 60`. It returns 1–50
+`new NAME --prompt TEXT` commits the mailbox, first turn and optional creation
+key together. Human output is `ID:TURN`. JSON includes both `id` and `ref`.
+A setup error can leave a failed turn with a receipt. Inspect it before
+retrying. Repeat the same arguments and key to recover the receipt. Changing
+the prompt under that key is an error. For a handoff use `--from` alone.
+For a native fork or a slash command, create the session first and use `send`
+after checking capabilities. `--objective` by itself labels a mailbox.
+
+### Inspect work without replaying history
+
+```sh
+pai --json read @reviewer --progress
+pai read @reviewer --grep "allocation" --limit 3
+pai read --project --grep "allocation" --before 42
+pai read @reviewer --events --limit 1
+```
+
+`--progress` selects the active turn, falling back to the latest turn.
+Use an exact reference to inspect a queued or older turn. The top-level
+`status` describes the session. `progress` is null before the first turn.
+It reports the turn status, pending ticket, latest plan counts when available,
+last event, stored prompt and result byte counts and whole seconds of queue,
+run and elapsed time as events become available. No live assistant text
+is included. Pruned turns retain only minimal status. Silence alone does
+not establish failure.
+
+`progress.usage` is null without a report. Codex supplies a cumulative
+`thread` snapshot, Claude a `turn` report and Pi individual `message`
+reports summed within the turn. Above 256 message reports Pai marks
+the sum truncated and omits the totals. Never add thread snapshots.
+Provider reports do not establish cost. Context window
+occupancy is a separate `--context` query.
+
+`--grep` searches stored prompts and results literally and case-sensitively.
+Use a session by default. `--project` explicitly includes other sessions in
+this physical directory. A page scans up to 64 turns newest first, stopping
+after the turn that reaches 2 MiB of text. It returns one excerpt per matching
+turn, preferring the prompt, with a reference, field and zero-based byte
+offset. The needle can contain 1–256 UTF-8 bytes. Each excerpt adds at most
+256 surrounding bytes. Results default to five matches and allow up to 20.
+If `truncated` is true, pass `before` to `--before` on the same query, even
+if the page was empty. An in-flight result becomes searchable once stored.
+Search skips pruned bodies, tool events and provider internals.
+
+`read ID[:TURN] --events` shows the newest 1–50 events, defaulting to 50.
+For a blocking feed, call `pai --json wait ID --after 0 --timeout 60`. It returns 1–50
 events in ascending sequence order and the last sequence as `.cursor`. Supply
 that cursor to the next `--after` on the same mailbox. An empty page blocks.
 Timeout leaves your cursor unchanged. To start at the current end, use the
 newest `.events[0].seq` from `read ID --events`. A page can include other turns.
 An event wait returns 0 on delivery, even for a failed turn. Use a turn wait for
 the outcome and any live operator ticket.
+
+### Batch local commands
+
+Use `pai --jsonl` for repeated calls. Open one process in the intended
+checkout. Send one JSON object per line and read one reply per line. For
+example, with two existing workers, submit both turns before waiting.
+
+```jsonl
+{"cmd":"send","id":"@reader","key":"read-42","message":"Review the patch. Cite files and lines.","tag":"a"}
+{"cmd":"send","id":"@tester","key":"test-42","message":"Run scoped tests. Summarize failures.","tag":"b"}
+```
+
+Keep each successful `response.ref`. Substitute those exact values below.
+A wait on several refs returns the first completion or blocker. Remove the
+finished ref before the next wait. To collect in a fixed order, issue a
+separate wait with `result` for each ref.
+
+```jsonl
+{"cmd":"wait","refs":["ID:41","ID:42"],"timeout":120,"result":true,"tag":"next"}
+{"cmd":"read","id":"ID:41","progress":true}
+```
+
+- `pai --schema commands` describes the six local commands and typed fields.
+  Use `true` for flags, decimal strings for cursors, and integers for counts.
+  `new` accepts `harness` and optional `argv` for extra arguments, or `argv`
+  alone for an explicit ACP program. For `send`, `select` and `answer` each
+  take a two-string array of ticket and choice. Messages are literal strings.
+- `pai --schema jsonl` describes each reply. Check `exit_code` and the normal
+  `response` on **every line**. A `tag` of up to 128 bytes is echoed for
+  correlation and defaults to an empty string. Use a `key` for deduplication.
+  The process exits zero on normal EOF even after individual command errors.
+- Records are newline-terminated UTF-8 up to 256 KiB each. Invalid or partial
+  records produce errors without dispatch. Each request uses the caller's
+  workspace and identity. Only accept requests from trusted code with the
+  same authority, including permission to launch arbitrary local programs.
+- Operations run in order. A wait or launch blocks subsequent records in that
+  stream. Workers run independently. Drain replies as you write or use a
+  separate stream for a long wait. A batch has no rollback. After a lost
+  receipt, inspect state before retrying. Never replay an entire batch blindly.
+- For new features use matching source builds on both ends. Finish active
+  work and restart an older daemon if it reports `daemon_incompatible`.
 
 ## Faster calls from Zsh
 

@@ -99,7 +99,10 @@ its own login, tools and context. Pai itself is a single Odin binary.
 | `stop` | Cancel work or release a process |
 | `ls` | Discover workers, harnesses and status |
 
-Use `--json` before any command for scripting. Different sessions run in
+Use `--json` before any command for scripting. Source builds also support
+`new NAME --prompt TEXT` for a single dispatch, `read ID --progress` for a
+compact snapshot, `read ID --grep TEXT` for excerpts and [`--jsonl`](docs/guide.md#batch-local-commands)
+for programs that issue many commands. Different sessions run in
 parallel. Within one session Pai delivers turns in order. If a crash leaves
 delivery uncertain, check for side effects before sending more work.
 
