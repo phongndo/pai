@@ -1,4 +1,4 @@
-"""Benchmark a local executable. Add --scale for more workers or --shell for Zsh."""
+"""Benchmark a local executable. Options: --scale, --shell, --memory, --history."""
 import json
 import os
 from pathlib import Path
@@ -147,6 +147,67 @@ def memory():
     print("Released daemon RSS", rss(), "KiB")
 
 
+def history():
+    import sqlite3
+
+    def cpu_seconds():
+        # ps reports cumulative CPU time as [hh:]mm:ss[.ss] on a fresh daemon.
+        elapsed = subprocess.check_output(["ps", "-o", "time=", "-p", str(pid)], text=True)
+        return sum(float(t) * 60**i for i, t in enumerate(reversed(elapsed.split(":"))))
+
+    # Exercise normal ACP ingestion and durable reads, including an old
+    # turn, a missing context report and a coordinator resuming its cursor.
+    worker = cli("new", "--parent", agent, "--", sys.executable, peer)["id"]
+    refs = []
+    for prompt in ["ping"] + ["burst"] * 16:
+        ref = raw("send", worker, prompt)["ref"]
+        assert raw("wait", ref)["status"] == "done"
+        refs.append(ref)
+    turns = [ref.split(":")[1] for ref in refs]
+    with sqlite3.connect("file:pai.db?mode=ro", uri=True) as db:
+        count, = db.execute("select count(*) from events where kind in ('tool_call','tool_call_update')").fetchone()
+        pages, = db.execute("pragma page_count").fetchone()
+        size, = db.execute("pragma page_size").fetchone()
+    db.close()
+    assert count == 16 * 4001
+    print(f"{len(refs)} turns, {count:,} tool events, database {pages*size//1024} KiB, RSS {rss()} KiB")
+
+    def replay(scope, args):
+        page = rpc(cmd="wait", mode="--after", args=args, after="0",
+                   scope=scope, filter="completed", timeout=2)
+        assert [e["turn"] for e in page["events"]] == turns
+        assert page["cursor"] == page["events"][-1]["seq"]
+
+    def old():
+        rows = rpc(cmd="read", id=worker, turn=turns[0], mode="--events")["events"]
+        assert [e["kind"] for e in rows] == ["done", "running", "queued"]
+
+    def context():
+        assert rpc(cmd="read", id=worker, mode="--context")["context"] is None
+
+    def children():
+        page = cli("wait", agent, "--children", "--event", "completed", "--after", "0", "--timeout", "2")
+        assert [e["turn"] for e in page["events"]] == turns
+
+    def catch_up():
+        children()
+        assert cli("read", refs[0], "--events")["events"][0]["turn"] == turns[0]
+        assert cli("read", worker, "--context")["context"] is None
+
+    measure("Socket latest events", lambda: rpc(cmd="read", id=worker, mode="--events"), 30)
+    start = cpu_seconds()
+    measure("Socket old turn events", old, 30)
+    measure("Socket context", context, 30)
+    measure("Socket session completions", lambda: replay("", [worker]), 30)
+    measure("Socket child completions", lambda: replay("--children", [agent]), 30)
+    measure("Socket project completions", lambda: replay("--project", []), 30)
+    print(f"Daemon CPU for 150 history requests {cpu_seconds()-start:.2f}s")
+    measure("CLI child completions", children, 30)
+    measure("CLI catch-up (three commands)", catch_up, 30)
+    cli("stop", worker, "--close")
+    cli("stop", agent, "--close")
+
+
 def stalled():
     other = cli("new", "--", sys.executable, peer)["id"]
     hold = raw("send", other, "hold")["ref"]
@@ -179,6 +240,9 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")
         agent = cli("new", "--", sys.executable, peer)["id"]
+        if "--history" in sys.argv[2:]:
+            history()
+            sys.exit(0)
         if "--memory" in sys.argv[2:]:
             memory()
             sys.exit(0)

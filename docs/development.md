@@ -76,6 +76,7 @@ nix build
 nix flake check
 python3 tests/bench.py result/bin/pai --scale
 python3 tests/bench.py result/bin/pai --memory
+python3 tests/bench.py result/bin/pai --history
 python3 tests/observers.py result/bin/pai  # optional installed CLIs, no model prompts
 python3 tests/scale.py result/bin/pai  # opt-in, 100 real mock processes
 ```
