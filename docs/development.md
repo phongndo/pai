@@ -93,6 +93,7 @@ dereferences, uninitialized variables and indentation, in addition to
 ```sh
 nix develop
 odin build src -out:pai
+odin test src
 python3 tests/test.py ./pai
 odinfmt src -w
 nixfmt flake.nix nix/*.nix

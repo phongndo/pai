@@ -42,6 +42,15 @@ Read_Ahead :: struct {
 AHEAD_LIMIT :: (1024 * 1024) / size_of(Read_Ahead)
 ahead_readers: int
 
+try_read_ahead :: proc(c: ^Client) {
+	if c.ahead != nil || ahead_readers >= AHEAD_LIMIT {return}
+	// Only an owned buffer consumes a slot. On failure the caller uses scratch.
+	a, err := new(Read_Ahead, c.output.allocator)
+	if err != nil || a == nil {return}
+	c.ahead = a
+	ahead_readers += 1
+}
+
 // Prune checks its entire bounded batch before the first mutation.
 // A final queued chunk no longer depends on the database.
 streaming_any :: proc(rows: []Row) -> bool {
@@ -209,10 +218,7 @@ refill_result :: proc(
 	bool,
 ) {
 	left := part.size - offset
-	if !part.clipped && left > HISTORY_BYTES && c.ahead == nil && ahead_readers < AHEAD_LIMIT {
-		c.ahead = new(Read_Ahead, c.output.allocator)
-		ahead_readers += 1
-	}
+	if !part.clipped && left > HISTORY_BYTES {try_read_ahead(c)}
 	window := scratch
 	if a := c.ahead; a != nil {
 		if a.turn == part.turn && offset >= a.start && offset + min(len(scratch), left) <= a.end {

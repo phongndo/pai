@@ -46,6 +46,11 @@ in
   );
   checks = each (pkgs: {
     build = package pkgs;
+    unit = pkgs.runCommandCC "pai-unit" { nativeBuildInputs = [ pkgs.odin ]; } ''
+      odin test ${(package pkgs).src}/src -out:$TMPDIR/pai-test \
+        -extra-linker-flags:"-L${pkgs.lib.getLib pkgs.sqlite}/lib"
+      touch $out
+    '';
     format = pkgs.runCommand "pai-format" { nativeBuildInputs = [ pkgs.ols ]; } ''
       cp -R ${../src} src
       chmod -R u+w src
