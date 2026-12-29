@@ -138,11 +138,15 @@ Peer :: union #no_nil {
 peers: [dynamic]Peer
 heap: runtime.Allocator
 start_tick: time.Tick
-// Keys borrow strings until the end of one poll batch.
+// A change can wake another client after the publishing peer has retired.
 dirty: map[string]bool
 
 ms :: proc() -> int {return int(time.tick_since(start_tick) / time.Millisecond)}
 keep :: proc(s: string) -> string {return strings.clone(s, heap)}
+
+mark_dirty :: proc(id: string) {
+	if id not_in dirty {dirty[keep(id)] = true}
+}
 
 active :: proc(x: ^Agent) -> ^Running {
 	switch &s in x.state {
@@ -554,7 +558,10 @@ read_frames :: proc(peer: Peer, io: ^Stream) {
 
 MAX_FRAME :: 4 * 1024 * 1024
 
+// Entry from the poll loop only. No borrowed frames or query rows
+// survive a dispatch, even if many peers are ready in the same batch.
 io_ready :: proc(peer: Peer, events: p.Poll_Event) {
+	defer free_all(context.temp_allocator)
 	io := stream(peer)
 	if events & {.IN, .HUP, .ERR, .NVAL} != {} {
 		if c, ok := peer.(^Client); ok {
@@ -601,6 +608,7 @@ serve :: proc() {
 	   p.listen(listener, 128) != .OK {return}
 	// Queue concurrent connects during recovery. Never accept a request
 	// until storage is ready and crash recovery is committed.
+	dirty = make(map[string]bool, 16, heap)
 	invalid_limits = !load_limits()
 	open_store()
 	drain_parents()
@@ -638,7 +646,10 @@ serve :: proc() {
 		for live < len(peers) {
 			peer := peers[live]
 			if len(dirty) > 0 {
-				if c, ok := peer.(^Client); ok {wake(c)}
+				if c, ok := peer.(^Client); ok {
+					wake(c)
+					free_all(context.temp_allocator)
+				}
 			}
 			at := deadline(peer)
 			if at < 0 {
@@ -664,7 +675,10 @@ serve :: proc() {
 				if delay < 0 || left < delay {delay = left}
 			}
 		}
-		dirty = nil
+		if len(dirty) > 0 {
+			for sid in dirty {delete(sid, heap)}
+			clear(&dirty)
+		}
 		free_all(context.temp_allocator)
 		if p.poll(raw_data(fds[:]), p.nfds_t(len(fds)), c.int(delay)) < 0 {
 			if transient() {continue}

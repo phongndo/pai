@@ -261,7 +261,7 @@ update :: proc(x: ^Agent, params: Obj) {
 		commands := command_snapshot(x, u["availableCommands"])
 		query("begin")
 		query("update sessions set commands=? where id=?", commands, x.sid)
-		dirty[strings.clone(x.sid)] = true
+		mark_dirty(x.sid)
 		if awaiting_commands(x) {
 			x.state = Idle{}
 			commit_mailbox(x)

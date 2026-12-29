@@ -51,7 +51,7 @@ check_db :: proc(rc: c.int) {
 query :: proc(sql: cstring, args: ..string) -> (rows: [dynamic]Row) {
 	// Only constant SQL enters this cache. The single event loop runs each
 	// statement to completion before the next call. Bound data is borrowed
-	// until clear_bindings, before the poll batch arena is reset.
+	// until clear_bindings, before the dispatch arena is reset.
 	stmt := statements[string(sql)]
 	if stmt == nil {
 		check_db(sqlite3_prepare_v2(db, sql, -1, &stmt, nil))
@@ -286,7 +286,7 @@ event :: proc(id, turn, kind: string, detail := "", data := "") {
 		data,
 	)
 	if event_watchers > 0 ||
-	   (kind != "tool_call" && kind != "tool_call_update") {dirty[strings.clone(id)] = true}
+	   (kind != "tool_call" && kind != "tool_call_update") {mark_dirty(id)}
 }
 
 session :: proc(id, cwd: string) -> Row {
