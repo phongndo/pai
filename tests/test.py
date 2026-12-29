@@ -1801,11 +1801,22 @@ def wait_graph():
 def automation():
     commands, replies = [json.loads(subprocess.check_output([pai, "--schema", name]))
                          for name in ("commands", "jsonl")]
+    conflicts = [
+        dict(cmd="wait", refs=[""]),dict(cmd="wait", refs=["mini/id"]),dict(cmd="wait", refs=["--project"]),
+        dict(cmd="wait", children=True,project=True),dict(cmd="wait",refs=["abc"],commands=True,result=True),
+        dict(cmd="ls",id="abc"),dict(cmd="ls",children=True,siblings=True),
+        {"cmd":"new","harness":"agy","from":"abc"},dict(cmd="new",harness="codex",fork="abc:1"),
+    ]
+    for argv in (("ls","--children","--siblings"),("wait","--children","--project"),("wait","abc","--commands","--result")):
+        call(*argv, code=2)
+    assert not (state / "daemon.lock").exists()
     if validator:
         for schema_doc in (commands, replies):
             Draft202012Validator.check_schema(schema_doc)
         requests = Draft202012Validator(commands)
         responses = Draft202012Validator(replies)
+        for bad in conflicts:
+            assert not requests.is_valid(bad), bad
         for bad in (dict(cmd="hook"), dict(cmd="read", id="x", limit=21),
                     dict(cmd="send", id="x"), dict(cmd="send", id="x", message="x", compact=True),
                     dict(cmd="ls", sender="x"), dict(cmd="read", project=True)):
@@ -1831,6 +1842,8 @@ def automation():
             if isinstance(row, dict) and isinstance(row.get("tag",""),str):
                 assert row.get("tag","") == record["tag"]
         return [item["response"] for item in out]
+    batch([(row,2) for row in conflicts])
+    assert not (state / "daemon.lock").exists()
     launch = [sys.executable, agent]
     create = dict(cmd="new", argv=launch, name="one", prompt="hold", key="job", tag="held")
     issue, held, other, receipt = batch([
@@ -1878,6 +1891,18 @@ def automation():
             pr.stdin.write(b'{"cmd":"ls"}\n')
             pr.stdin.flush()
             return json.loads(pr.stdout.readline())
+        assert live()["exit_code"] == 0
+        # An auto-started daemon must be reaped even while the stream stays open.
+        kill()
+        assert live()["exit_code"] == 0
+        child_pid = int((state / "daemon.lock").read_text())
+        kill()
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("daemon zombie under live JSONL client")
         assert live()["exit_code"] == 0
         moved = root / "moved"
         project.rename(moved)

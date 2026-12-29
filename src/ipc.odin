@@ -212,6 +212,7 @@ start :: proc() -> p.FD {
 	}
 	pid := p.fork()
 	if pid == 0 {
+		p.signal(.SIGCHLD, auto_cast p.SIG_DFL)
 		p.setsid()
 		null := p.open("/dev/null", {.RDWR})
 		for i: p.FD = 0; i < 3; i += 1 {p.dup2(null, i)}

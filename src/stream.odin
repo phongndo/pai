@@ -78,6 +78,9 @@ write_stream :: proc(text: string) {
 
 stream_commands :: proc(cwd, sender: string) {
 	state_dir()
+	// The client may outlive several daemons. It has no children to
+	// wait for. start restores the default disposition for the daemon.
+	p.signal(.SIGCHLD, auto_cast p.SIG_IGN)
 	workspace := p.open(".", {.DIRECTORY})
 	if workspace < 0 {die("workspace unavailable", 1, .workspace_unavailable)}
 	defer p.close(workspace)
@@ -122,6 +125,7 @@ stream_commands :: proc(cwd, sender: string) {
 			)
 			write_stream(payload)
 			write_stream("}\n")
+			if n == 0 {return}
 			if p.fchdir(workspace) != .OK {os.exit(1)}
 			line = nil
 			free_all(context.temp_allocator)

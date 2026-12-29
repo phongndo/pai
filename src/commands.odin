@@ -133,6 +133,18 @@ bounds :: proc(name: string) -> (int, int) {
 }
 
 command_schema :: proc() -> Obj {
+	ID_PATTERN :: `^[^/:\s-][^/:\s]*`
+	REF_PATTERN :: ID_PATTERN + `(:[1-9][0-9]*)?$`
+	present :: proc(k: string) -> Obj {return Obj{"required" = Arr{k}}}
+	exclusive :: proc(keys: ..string) -> Obj {
+		choices := make(Arr)
+		for k in keys {append(&choices, present(k))}
+		none := Obj {
+			"not" = Obj{"anyOf" = choices},
+		}
+		append(&choices, none)
+		return Obj{"oneOf" = choices}
+	}
 	commands := make(Arr)
 	for spec in command_fields {
 		cmd := spec.cmd
@@ -165,8 +177,13 @@ command_schema :: proc() -> Obj {
 					"maxItems" = i64(hi),
 					"items" = Obj{"type" = "string"},
 				}
+				if field.kind == .refs {param["items"] = Obj {
+						"type"    = "string",
+						"pattern" = REF_PATTERN,
+					}}
 			case .target, .selector:
-				param["pattern"] = `^[^/:\s-][^/:\s]*(:[1-9][0-9]*)?$`
+				if key ==
+				   "from" {param["pattern"] = ID_PATTERN + `:[1-9][0-9]*$`} else if field.kind == .selector || cmd == "ls" {param["pattern"] = ID_PATTERN + "$"} else {param["pattern"] = REF_PATTERN}
 			case .harness:
 				param["pattern"] = "^[^-]"
 			case .message, .text:
@@ -197,10 +214,22 @@ command_schema :: proc() -> Obj {
 			"required"             = required,
 			"additionalProperties" = false,
 		}
-		present :: proc(k: string) -> Obj {return Obj{"required" = Arr{k}}}
 		switch cmd {
 		case "read":
 			rule["oneOf"] = Arr{present("id"), present("project")}
+			rule["allOf"] = Arr {
+				exclusive(
+					"events",
+					"progress",
+					"queue",
+					"context",
+					"capabilities",
+					"commands",
+					"config",
+					"packet",
+					"grep",
+				),
+			}
 			rule["dependentRequired"] = Obj {
 				"project" = Arr{"grep"},
 				"before"  = Arr{"grep"},
@@ -213,6 +242,18 @@ command_schema :: proc() -> Obj {
 			}
 		case "new":
 			rule["anyOf"] = Arr{present("harness"), present("argv")}
+			rule["allOf"] = Arr{exclusive("prompt", "from", "fork")}
+		case "ls":
+			rule["if"] = present("id")
+			rule["then"] = Obj {
+				"anyOf" = Arr{present("children"), present("siblings")},
+			}
+			rule["allOf"] = Arr {
+				exclusive("health", "children", "siblings", "external", "installed"),
+				exclusive("health", "children", "siblings", "external", "harnesses"),
+			}
+		case "stop":
+			rule["allOf"] = Arr{exclusive("close", "prune")}
 		case "send":
 			modes := make(Arr)
 			for field in spec.fields[2:] {append(&modes, present(field.name))}
@@ -221,6 +262,14 @@ command_schema :: proc() -> Obj {
 				"wake" = Arr{"key"},
 			}
 		case "wait":
+			rule["allOf"] = Arr {
+				exclusive("children", "project"),
+				exclusive("refs", "project"),
+				exclusive("result", "commands", "after"),
+				exclusive("result", "commands", "project"),
+				exclusive("result", "commands", "event"),
+				exclusive("result", "commands", "children"),
+			}
 			rule["anyOf"] = Arr {
 				present("refs"),
 				present("project"),

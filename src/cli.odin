@@ -150,6 +150,11 @@ parse :: proc(
 				if !valid_selection(r.effort) {return {}, "invalid effort", false}
 			case "--parent":
 				r.parent = take(&a) or_return
+				if r.parent == "" ||
+				   strings.contains(
+					   r.parent,
+					   ":",
+				   ) {return {}, "--parent takes a session ID", false}
 			case "--fork":
 				if r.fork_id != "" {return {}, "duplicate --fork", false}
 				r.fork_id = take(&a) or_return
@@ -188,7 +193,10 @@ parse :: proc(
 				if r.mode != "" {return {}, "choose one list scope", false}
 				r.scope = flag
 				r.id = sender
-				if len(a) > 0 && a[0] != "--json" {r.id = take(&a) or_return}
+				if len(a) > 0 && !strings.has_prefix(a[0], "-") {
+					r.id = take(&a) or_return
+					if strings.contains(r.id, ":") {return {}, "scope needs a session ID", false}
+				}
 				if r.id == "" {return {}, "scope needs an ID or PAI_SESSION", false}
 			case "--health":
 				if r.mode != "" {return {}, "use --health on its own", false}
@@ -244,7 +252,7 @@ parse :: proc(
 				if r.after != "0" &&
 				   !valid_turn(r.after) {return {}, "expected a nonnegative event sequence", false}
 			} else if (flag == "--commands" || flag == "--result") &&
-			   r.mode == "" {r.mode = flag} else if flag == "--timeout" {
+			   r.mode == "" {r.mode = flag} else if flag == "--timeout" && r.timeout == 0 {
 				value := take(&a) or_return
 				if !valid_turn(
 					value,
@@ -253,7 +261,10 @@ parse :: proc(
 				if r.timeout < 1 ||
 				   r.timeout > 86400 {return {}, "timeout must be 1..86400 seconds", false}
 			} else {
-				if !valid_ref(flag) {return {}, "invalid wait reference", false}
+				if strings.has_prefix(flag, "-") ||
+				   !valid_ref(
+						   flag,
+					   ) {return {}, "invalid wait reference or conflicting option", false}
 				append(&refs, flag)
 			}
 		case "read":
