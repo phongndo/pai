@@ -9,8 +9,15 @@ import "core:strings"
 packet :: proc(r: Request, ref: string) -> Obj {
 	id, turn := ref_parts(ref)
 	if session(id, r.cwd) == nil {return nil}
-	t := get_turn(id, turn)
-	if t == nil || t["kind"] != "prompt" || t["pruned"] != "" || t["status"] != "done" {return nil}
+	// Read one lookahead byte to distinguish an exact fit from truncation.
+	t := one(
+		`select id||':'||turn ref,substr(cast(prompt as blob),1,1025) prompt
+		from turns where id=? and turn=? and kind='prompt' and pruned='' and status='done'`,
+		id, turn,
+	)
+	if t == nil {return nil}
+	result, size, ok := result_window(num(turn), 0, make([]byte, 4097))
+	if !ok {return nil}
 	p := Obj {
 		"schema_version" = i64(1),
 		"source"         = t["ref"],
@@ -20,8 +27,8 @@ packet :: proc(r: Request, ref: string) -> Obj {
 		"artifacts"      = r.artifacts,
 		"open"           = r.open,
 		"request"        = clip(t["prompt"], 1024),
-		"result"         = clip(t["result"], 4096),
-		"truncated"      = len(t["prompt"]) > 1024 || len(t["result"]) > 4096,
+		"result"         = clip(result, 4096),
+		"truncated"      = len(t["prompt"]) > 1024 || size > 4096,
 	}
 	if len(encode(p)) > 12288 {return nil}
 	return p
@@ -98,7 +105,8 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 			)
 		} else {
 			rows = query(
-				`select id||':'||turn ref,sender,status,reason,failure,pruned,kind,prompt,substr(result,1,65537) result
+				`select id||':'||turn ref,sender,status,reason,failure,pruned,kind,
+				substr(cast(prompt as blob),1,12289) prompt,substr(cast(result as blob),1,65537) result
 				from turns where id=? order by turn desc limit ?`,
 				r.id,
 				dec(r.limit),
@@ -540,7 +548,7 @@ stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 		return
 	}
 	if r.turn != "" {
-		t := get_turn(r.id, r.turn)
+		t := one("select turn,status,id||':'||turn ref from turns where id=? and turn=?", r.id, r.turn)
 		if t["status"] == "queued" {
 			query("begin")
 			query(

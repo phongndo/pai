@@ -314,10 +314,6 @@ result_window :: proc(turn, offset: int, buf: []byte) -> (text: string, size: in
 	return string(buf[:n]), size, true
 }
 
-get_turn :: proc(id, turn: string) -> Row {
-	return one("select *,id||':'||turn as ref from turns where id=? and turn=?", id, turn)
-}
-
 enqueue :: proc(id, sender, prompt: string, key := "", kind := "prompt") -> string {
 	t :=
 		one("insert into turns(id,sender,prompt,kind) values(?,?,?,?) returning turn", id, sender, prompt, kind)["turn"]

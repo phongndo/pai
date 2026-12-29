@@ -891,6 +891,8 @@ def run():
     fields = ["--objective", "review", "--decisions", "odin", "--artifacts", "main.odin", "--open", "verify"]
     packet = call("read", src, "--packet", *fields)
     assert packet["truncated"] and "PRIVATE" not in str(packet)
+    assert packet["request"] == "派" * (1024 // 3) + "…"
+    assert packet["result"] == "echo " + "派" * ((4096 - 5) // 3) + "…"
     assert packet["source"] == src and packet["workspace"] == str(project.resolve())
     assert len(json.dumps(packet, ensure_ascii=False).encode()) < 12288
     create = ("new", "--key", "review", "--from", src, *fields, "--", sys.executable, agent)
@@ -1116,6 +1118,9 @@ def result_streams():
     expected = "".join("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192 for i in range(6))
     assert wait(failed, 5)["status"] == "incomplete"
     assert read(good)["result"] == expected
+    packet = call("read", good, "--packet")
+    assert packet["truncated"] and packet["result"] == expected.encode()[:4096].decode("utf-8", "ignore") + "…"
+    assert read(sid)["result"] == expected.encode()[:65536].decode("utf-8", "ignore") + "…"
     assert call("wait", failed, "--result", code=5)["result"] == expected
     call("stop", sid, "--close")
     with stream("--json", "read", good) as pending:
