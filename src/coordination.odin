@@ -44,7 +44,6 @@ resolve_names :: proc(c: ^Client, r: ^Request) -> bool {
 
 can_delegate :: proc(c: ^Client, r: Request) -> bool {
 	if r.name != "" {
-		if !valid_name(r.name) {fail(c, "invalid session name", 2); return false}
 		if one("select id from sessions where cwd=? and name=? and name!=''", r.cwd, r.name) !=
 		   nil {
 			fail(c, "name already assigned in this directory", 2, .name_conflict); return false

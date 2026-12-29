@@ -115,7 +115,7 @@ remote_directory :: proc(cwd, override: string) -> string {
 
 // Only the remote CLI sees its login environment. Never accept an
 // environment, operator override or nested routing instructions on stdin.
-serve_remote :: proc() {
+serve_remote :: proc(v2: bool) {
 	machine = true
 	body, ok := read_bounded(0, MAX_FRAME)
 	r: Request
@@ -130,6 +130,8 @@ serve_remote :: proc() {
 	if env("PAI_SESSION") != "" ||
 	   env("PAI_HOOK") !=
 		   "" {die("remote entry requires a standalone login", 1, .permission_denied)}
+	// Old clients set limit to one even when requesting the default event page.
+	if !v2 && r.cmd == "read" && r.mode == "--events" {r.limit = 50}
 	path := r.cwd
 	if !strings.has_prefix(path, "/") {
 		home := env("HOME")
@@ -186,6 +188,7 @@ call_remote :: proc(host, dir: string, request: Request) -> ! {
 		)
 	}
 	r.cwd = remote_directory(r.cwd, dir)
+	v2 := prepare_wire(&r)
 	wire := encode(r)
 	if len(wire) > MAX_FRAME {die("remote request too large")}
 	// The only remote shell words are constants. Even a multi-line prompt,
@@ -201,7 +204,7 @@ call_remote :: proc(host, dir: string, request: Request) -> ! {
 		"--",
 		cs(host),
 		"pai",
-		"--remote-v2" if extended(r) else "--remote-v1",
+		"--remote-v2" if v2 else "--remote-v1",
 		nil,
 	}
 	pair: [2]p.FD

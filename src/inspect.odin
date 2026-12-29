@@ -9,19 +9,15 @@ search_history :: proc(c: ^Client, r: Request) {
 	upper := num(r.after) - 1 if r.after != "" else max(int)
 	rows: [dynamic]Row
 	if r.scope == "--project" {
-		// Take at most one page from each mailbox before merging by turn.
-		// Never scan the bodies of other projects.
 		rows = query(
-			`select t.id,t.turn from sessions s cross join turns t
-			where s.cwd=? and t.id=s.id and t.turn<=?2 and t.turn>=coalesce((
-			select turn from turns where id=s.id and turn<=?2 order by turn desc limit 1 offset 64
-			),0) order by t.turn desc limit 65`,
+			`select turn from project_turns where project=(select project from projects where cwd=?)
+			and turn<=? order by turn desc limit 65`,
 			r.cwd,
 			dec(upper),
 		)
 	} else {
 		rows = query(
-			"select id,turn from turns where id=? and turn<=? order by turn desc limit 65",
+			"select turn from turns where id=? and pruned='' and turn<=? order by turn desc limit 65",
 			r.id,
 			dec(upper),
 		)
@@ -33,10 +29,13 @@ search_history :: proc(c: ^Client, r: Request) {
 	for row, i in rows {
 		if i == 64 || len(matches) == r.limit || budget <= 0 {before = rows[i - 1]["turn"]; break}
 		scanned += 1
+		// The index is only a candidate list. Check workspace membership
+		// again at the point of reading text.
 		body := one(
-			`select status,prompt,result from turns where id=? and turn=? and pruned=''`,
-			row["id"],
+			`select t.id,t.status,t.prompt,t.result from turns t join sessions s on s.id=t.id
+			where t.turn=? and s.cwd=? and t.pruned=''`,
 			row["turn"],
+			r.cwd,
 		)
 		if body == nil {continue}
 		// Each prompt is <=64 KiB, each answer <=1 MiB. Always finish
@@ -49,11 +48,13 @@ search_history :: proc(c: ^Client, r: Request) {
 			start := max(0, offset - 96)
 			for start < offset && value[start] & 0xc0 == 0x80 {start += 1}
 			end := min(len(value), offset + len(r.message) + 160)
-			for end < len(value) && value[end] & 0xc0 == 0x80 {end -= 1}
+			for end > offset + len(r.message) &&
+			    end < len(value) &&
+			    value[end] & 0xc0 == 0x80 {end -= 1}
 			append(
 				&matches,
 				Obj {
-					"ref" = cat(row["id"], ":", row["turn"]),
+					"ref" = cat(body["id"], ":", row["turn"]),
 					"status" = body["status"],
 					"field" = field,
 					"offset_bytes" = i64(offset),

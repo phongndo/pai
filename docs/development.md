@@ -101,6 +101,7 @@ nix build
 nix flake check
 python3 tests/bench.py result/bin/pai --scale
 python3 tests/bench.py result/bin/pai --jsonl
+python3 tests/bench.py result/bin/pai --search
 python3 tests/bench.py result/bin/pai --memory
 python3 tests/bench.py result/bin/pai --unicode
 python3 tests/bench.py result/bin/pai --varied

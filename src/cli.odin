@@ -522,7 +522,8 @@ print_reply :: proc(cmd: string, data: Obj, code: int) -> ! {
 cli :: proc(argv: []string) {
 	args := argv
 	if len(args) == 1 &&
-	   (args[0] == "--remote-v1" || args[0] == "--remote-v2") {serve_remote(); return}
+	   (args[0] == "--remote-v1" ||
+			   args[0] == "--remote-v2") {serve_remote(args[0] == "--remote-v2"); return}
 	if len(args) > 0 && args[0] == "--json" {machine = true; args = args[1:]}
 	host, directory := remote_options(&args)
 	if host != "" &&

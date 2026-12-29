@@ -164,6 +164,36 @@ open_store :: proc() {
 	if one("select name from pragma_table_info('turns') where name='pruned'") == nil {
 		query("alter table turns add column pruned text not null default ''")
 	}
+	// A derived, integer-only timeline keeps project pages independent of
+	// mailbox count. Build once in the migration transaction. Persistent
+	// triggers keep it current even if an older Pai writes to this store.
+	if one("select 1 from sqlite_master where type='table' and name='project_turns'") == nil {
+		query("create table projects(project integer primary key,cwd text unique not null)")
+		query(
+			"create table project_turns(project integer,turn integer,primary key(project,turn)) without rowid",
+		)
+		query("insert into projects(cwd) select distinct cwd from sessions where cwd is not null")
+		query(
+			`insert into project_turns select p.project,t.turn from turns t
+			join sessions s on s.id=t.id join projects p on p.cwd=s.cwd where t.pruned=''`,
+		)
+		query(
+			`create trigger index_project after insert on sessions begin
+			insert or ignore into projects(cwd) values(new.cwd); end`,
+		)
+		query(
+			`create trigger index_turn after insert on turns when new.pruned='' begin
+			insert into project_turns select p.project,new.turn from sessions s
+			join projects p on p.cwd=s.cwd where s.id=new.id; end`,
+		)
+		query(
+			`create trigger unindex_turn after update of pruned on turns when new.pruned!='' begin
+			delete from project_turns where turn=new.turn and project=(
+				select p.project from sessions s join projects p on p.cwd=s.cwd where s.id=new.id
+			); end`,
+		)
+	}
+	query("create index if not exists unpruned on turns(id,turn) where pruned=''")
 	if one("select name from pragma_table_info('sessions') where name='driver'") == nil {
 		query(
 			"alter table sessions add column driver text not null default 'acp' check(driver in ('acp','codex','claude','pi'))",

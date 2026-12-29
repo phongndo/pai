@@ -1,4 +1,4 @@
-"""Benchmark a local executable. Options: --jsonl, --scale, --shell, --memory, --unicode, --varied, --pressure, --pages, --history, --native."""
+"""Benchmark a local executable. Options: --search, --jsonl, --scale, --shell, --memory, --unicode, --varied, --pressure, --pages, --history, --native."""
 import json
 import os
 from pathlib import Path
@@ -65,6 +65,34 @@ def cpu_seconds():
     # ps reports cumulative CPU time as [hh:]mm:ss[.ss] on a fresh daemon.
     elapsed = subprocess.check_output(["ps", "-o", "time=", "-p", str(pid)], text=True)
     return sum(float(t) * 60**i for i, t in enumerate(reversed(elapsed.split(":"))))
+
+
+def search_bench():
+    # Populate only this benchmark's temporary DB. Exercise the real
+    # insert triggers without launching thousands of harness processes.
+    cli("stop", agent, "--close")
+    with sqlite3.connect("pai.db") as db:
+        db.execute("""with recursive n(i) as (values(1) union all select i+1 from n where i<5000)
+                      insert into sessions(id,cwd,status)
+                      select printf('%016x',i),?,'offline' from n""", (os.getcwd(),))
+        db.execute("""with recursive n(i) as (values(1) union all select i+1 from n where i<30)
+                      insert into turns(id,prompt)
+                      select s.id,'example from history' from sessions s cross join n where s.id!=?""",
+                   (agent,))
+        pages, = db.execute("pragma page_count").fetchone()
+        size, = db.execute("pragma page_size").fetchone()
+    db.close()
+    print(f"5,000 synthetic mailboxes, 150,000 turns, database {pages*size/1048576:.1f} MiB")
+    with subprocess.Popen([exe, "--jsonl"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+        def page():
+            p.stdin.write(b'{"cmd":"read","project":true,"grep":"no-such-text"}\n')
+            p.stdin.flush()
+            reply = json.loads(p.stdout.readline())["response"]
+            assert reply["scanned"] == 64 and reply["truncated"] and not reply["matches"]
+        page()
+        measure("JSONL project search, 64 turns", page, 20)
+        p.stdin.close()
+        assert p.wait(timeout=5) == 0
 
 
 def stream_bench():
@@ -380,6 +408,9 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")
         agent = cli("new", "--", sys.executable, peer)["id"]
+        if "--search" in sys.argv[2:]:
+            search_bench()
+            sys.exit(0)
         if "--jsonl" in sys.argv[2:]:
             stream_bench()
             sys.exit(0)

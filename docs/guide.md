@@ -222,6 +222,9 @@ offset. The needle can contain 1–256 UTF-8 bytes. Each excerpt adds at most
 If `truncated` is true, pass `before` to `--before` on the same query, even
 if the page was empty. An in-flight result becomes searchable once stored.
 Search skips pruned bodies, tool events and provider internals.
+On first startup after upgrading, Pai indexes existing unpruned turns by
+mailbox and workspace. The index stores references, with no second copy
+of prompts or results. Pruning removes the associated search entries.
 
 `read ID[:TURN] --events` shows the newest 1–50 events, defaulting to 50.
 For a blocking feed, call `pai --json wait ID --after 0 --timeout 60`. It returns 1–50

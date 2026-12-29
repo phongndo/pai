@@ -310,6 +310,8 @@ create :: proc(c: ^Client, r: Request) {
 		return
 	}
 	if issue := prompt_error(r); issue != "" {fail(c, issue, 2); return}
+	// Names cannot contain the delimiters used in the creation receipt.
+	if r.name != "" && !valid_name(r.name) {fail(c, "invalid session name", 2); return}
 	// Serialize ordered scalar values, never a map or the launch environment.
 	signature := ""
 	if r.key != "" {

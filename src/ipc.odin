@@ -19,13 +19,19 @@ import "core:unicode/utf8"
 // requests an older daemon would silently misinterpret.
 WIRE :: "5/"
 EXTENDED_WIRE :: "6/"
-extended :: proc(r: Request) -> bool {
-	return(
-		(r.cmd == "new" && r.message != "") ||
-		(r.cmd == "read" &&
-				(r.mode == "--progress" || r.mode == "--events" || r.mode == "--grep")) \
-	)
+// Return true when an older peer cannot express this request. Otherwise
+// encode the historical default before either IPC or the remote hop.
+prepare_wire :: proc(r: ^Request) -> bool {
+	if r.cmd == "new" {return r.message != ""}
+	if r.cmd != "read" {return false}
+	if r.mode == "--events" {
+		if r.limit != 50 {return true}
+		// A version 5 daemon rejects limit > 20 and always reads 50 events.
+		r.limit = 1
+	}
+	return r.mode == "--progress" || r.mode == "--grep"
 }
+
 Request :: struct {
 	name, scope, filter:                   string `json:",omitempty"`,
 	harness:                               string `json:",omitempty"`,
@@ -248,7 +254,7 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	lost := Fault.delivery_uncertain
 	if r.cmd == "read" || r.cmd == "ls" || r.cmd == "wait" {lost = .transport_error}
 	request := r
-	request.cmd = cat(EXTENDED_WIRE if extended(r) else WIRE, r.cmd)
+	request.cmd = cat(EXTENDED_WIRE if prepare_wire(&request) else WIRE, r.cmd)
 	wire := cat(encode(request), "\n")
 	if len(wire) > MAX_FRAME {return client_error("request too large")}
 	fd := start()

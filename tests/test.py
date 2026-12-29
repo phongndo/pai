@@ -83,7 +83,7 @@ def check_constraints(running, queued, finished):
         db.close()
 
 
-def invalid_delivery(sid):
+def invalid_envelope(**data):
     # Bypass the CLI parser and exercise the daemon's IPC boundary directly.
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(3)
@@ -93,10 +93,13 @@ def invalid_delivery(sid):
             sock.connect("pai.sock")
         finally:
             os.chdir(here)
-        data = dict(cmd="5/send", id=sid, mode="--resume", message="never enqueue",
-                    cwd=str(project.resolve()), limit=1)
+        data.update(cwd=str(project.resolve()), limit=1)
         sock.sendall(json.dumps(data).encode() + b"\n")
         assert sock.makefile("rb").readline().startswith(b"2")
+
+
+def invalid_delivery(sid):
+    invalid_envelope(cmd="5/send", id=sid, mode="--resume", message="never enqueue")
 
 
 def kill():
@@ -327,6 +330,7 @@ sys.exit(run.returncode)
         assert not (project_path/"bad").exists()
         events = call("read", sid, "--events")["events"]
         assert sum(e["kind"] == "running" for e in events) == 1
+        assert call("read",sid,"--events","--limit","1")["events"] == events[:1]
         assert all(e["id"] == sid for e in events)
         assert call("read", ref, "--packet")["source"] == ref
         assert call("read", ref, "--progress")["ref"] == ref
@@ -489,6 +493,7 @@ def migration():
         db.execute("insert into sessions values('old',?,'','','[]','native',1,'[]','idle','')",
                    (str(project.resolve()),))
     assert read("old:1")["result"] == "original"
+    assert call("read", "--project", "--grep", "original")["matches"][0]["ref"] == "old:1"
     assert call("send", "old", "--key", "receipt", "saved")["ref"] == "old:1"
     assert call("read", "old:1", "--events")["events"][0]["detail"] == "legacy output"
     assert wait("old:2", 5)["error"]["code"] == "delivery_uncertain"
@@ -496,6 +501,11 @@ def migration():
     assert not call("read", "old", "--capabilities")["live"]
     kill()
     assert len(call("read", "old:2", "--events")["events"]) == 1
+    # Invalid trailing bytes in legacy data cannot eat the matching span.
+    kill()
+    with sqlite3.connect(state / "pai.db") as db:
+        db.execute("update turns set result=? where turn=1", (b"x" + b"\x80"*200,))
+    assert call("read", "old", "--grep", "x")["matches"][0]["excerpt"] == "x"
     print("in-place migration and idempotent recovery passed")
 
 
@@ -1936,6 +1946,10 @@ def inspection():
         assert len(page) >= 3
         assert call("read", target, "--events", "--limit", "1")["events"] == page[:1]
         assert call("read", target, "--limit", "50", "--events")["events"] == page
+    # A pre-limit remote CLI always sends 1 for the default page.
+    request = dict(cmd="read", cwd=str(project.resolve()), id=sid, mode="--events", limit=1)
+    legacy = subprocess.check_output([pai,"--remote-v1"], env=env, cwd=project, input=json.dumps(request).encode())
+    assert json.loads(legacy)["events"] == call("read",sid,"--events")["events"]
     for bad in (("--events","--limit","51"), ("--limit","21"), ("--grep",""), ("--grep","x"*257),
                 ("--grep","a","--before","0"), ("--before","1"), ("--progress","--limit","1")):
         call("read", sid, *bad, code=2)
@@ -1971,10 +1985,15 @@ def inspection():
     wait(queued)
     call("stop", sid, "--close")
     call("stop", sid, "--prune", "0")
-    assert not call("read", sid, "--grep", "needle")["matches"]
+    assert call("read", sid, "--grep", "needle")["scanned"] == 0
+    assert call("read", "--project", "--grep", "needle")["scanned"] == 1
     assert call("read", first, "--progress")["progress"]["pruned"]
     kill()
     assert call(*args, *program, stdin=text)["ref"] == first
+    valid = call("new", "--key", "guard", "--prompt", "once", *program)
+    wait(valid["ref"])
+    invalid_envelope(cmd="6/new", key="guard", driver="acp", args=list(program[1:]),
+                     name="prompt:" + hashlib.sha256(b"once").hexdigest())
     bad = ("new", "--key", "failed", "--prompt", "once", *program, "wrong")
     failed = call(*bad, code=1)
     assert wait(failed["ref"], 5)["status"] == "failed"
