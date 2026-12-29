@@ -84,12 +84,17 @@ session data between dispatches. Retry signatures use the original encoder.
 
 ## Development and validation
 
-The Nix shell provides Python and uv. Run `uv sync --locked` at the
+The Nix shell provides Python, uv, Ruff and ty. Run `uv sync --locked` at the
 repository root to create `.venv` with the versions in `uv.lock`. With
 uv already installed you can also run the Python commands outside Nix.
 The scripts require Python 3.13 or newer. Zsh is needed for integration tests.
 Use `uv add --dev PACKAGE` to change development dependencies and commit
-`pyproject.toml` and `uv.lock` together.
+`pyproject.toml` and `uv.lock` together. Use `uv run --locked ruff format`
+to format Python files and `uv run --locked ruff check --fix` to apply safe lint fixes.
+
+`nix flake check` validates the uv lockfile offline and runs Ruff and ty
+on the tests and packaging scripts. These sandboxed checks use tool versions
+from `flake.lock`. Run the commands below to check the versions from `uv.lock`.
 
 The Nix shell supplies `ols` for editors and `odinfmt` for formatting.
 CI runs `nix flake check` on each platform. Its format check runs
@@ -100,6 +105,10 @@ dereferences, uninitialized variables and indentation, in addition to
 
 ```sh
 nix develop
+uv sync --locked
+uv run --locked ruff check
+uv run --locked ruff format --check
+uv run --locked ty check --error-on-warning
 odin build src -out:pai
 odin test src
 uv run --locked python tests/test.py ./pai
@@ -169,6 +178,9 @@ damaged downloads.
 
 Update the version in `src/cli.odin`, `nix/package.nix` and `scripts/install.sh`.
 Write `docs/releases/vX.Y.Z.md` and push the reviewed changes to main.
+Native CI uses `uv run --locked --offline --no-dev` to package each
+binary without fetching Python dependencies. The publisher uses the
+runner's Python standard library to assemble the tested archives.
 Wait for the four native jobs, then dispatch Release on main. It selects a
 successful main CI run at the exact commit, checks its archives, prepares
 the npm bundle and formula, attests the files, and publishes a GitHub release.

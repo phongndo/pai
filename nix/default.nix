@@ -27,6 +27,22 @@ let
       );
 
   testPython = pkgs: pkgs.python3.withPackages (p: [ p.jsonschema ]);
+  pythonTools =
+    pkgs: with pkgs; [
+      uv
+      ruff
+      ty
+      (testPython pkgs)
+    ];
+  pythonSrc = nixpkgs.lib.fileset.toSource {
+    root = ../.;
+    fileset = nixpkgs.lib.fileset.unions [
+      ../pyproject.toml
+      ../uv.lock
+      ../scripts
+      ../tests
+    ];
+  };
   hasRelease = builtins.pathExists ./release.json;
   binary = pkgs: pkgs.callPackage ./binary.nix { };
   package = pkgs: pkgs.callPackage ./package.nix { };
@@ -58,6 +74,17 @@ in
       diff -ru ${../src} src
       touch $out
     '';
+    python = pkgs.runCommand "pai-python" { nativeBuildInputs = pythonTools pkgs; } ''
+      export HOME=$TMPDIR
+      cd ${pythonSrc}
+      # Nix sets a placeholder certificate path inside the sandbox.
+      unset SSL_CERT_FILE
+      uv lock --check --offline --no-managed-python --python ${pkgs.python3}/bin/python3
+      ruff check --no-cache
+      ruff format --check --no-cache
+      ty check --error-on-warning --python ${testPython pkgs}
+      touch $out
+    '';
     tests =
       pkgs.runCommand "pai-tests"
         {
@@ -75,15 +102,15 @@ in
   devShells = each (pkgs: {
     default = pkgs.mkShell {
       UV_PYTHON = "${pkgs.python3}/bin/python3";
-      packages = with pkgs; [
-        odin
-        ols
-        sqlite
-        python3
-        uv
-        zsh
-        nixfmt
-      ];
+      packages =
+        pythonTools pkgs
+        ++ (with pkgs; [
+          odin
+          ols
+          sqlite
+          zsh
+          nixfmt
+        ]);
     };
   });
   formatter = each (pkgs: pkgs.nixfmt);
