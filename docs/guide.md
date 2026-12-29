@@ -304,7 +304,7 @@ separate wait with `result` for each ref.
   initialization. Workers run independently. Drain replies as you write or use a
   separate stream for a long wait. A batch has no rollback. After a lost
   receipt, inspect state before retrying. Never replay an entire batch blindly.
-- For new features use matching source builds on both ends. Finish active
+- For new features use matching Pai versions on both ends. Finish active
   work and restart an older daemon if it reports `daemon_incompatible`.
 
 ## Faster calls from Zsh

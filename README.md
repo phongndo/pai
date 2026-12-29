@@ -27,7 +27,7 @@ Set `PAI_NO_SETUP=1` to skip the picker or `PAI_INSTALL_DIR` to change the desti
 <summary>mise, Nix, npm and manual downloads</summary>
 
 ```sh
-mise use -g github:phongndo/pai@0.6.0
+mise use -g github:phongndo/pai@0.7.0
 nix profile add github:phongndo/pai#pai-bin
 npm install -g https://github.com/phongndo/pai/releases/latest/download/pai.tgz
 ```
@@ -99,7 +99,7 @@ its own login, tools and context. Pai itself is a single Odin binary.
 | `stop` | Cancel work or release a process |
 | `ls` | Discover workers, harnesses and status |
 
-Use `--json` before any command for scripting. Source builds also support
+Use `--json` before any command for scripting. Use
 `new NAME --async --prompt TEXT` to overlap startup, `ls --children ID --summary`
 for group counts, `read ID --progress` for a
 compact snapshot, `read ID --grep TEXT` for excerpts and [`--jsonl`](docs/guide.md#batch-local-commands)

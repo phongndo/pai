@@ -795,7 +795,7 @@ def drivers():
 
 
 def run():
-    assert call("--version")["version"] == "0.6.0"
+    assert call("--version")["version"] == "0.7.0"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
         assert all(r["sessions"] == [] for r in pool.map(lambda _: call("ls"), range(12)))

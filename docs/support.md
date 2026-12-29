@@ -1,6 +1,6 @@
 # Harness support
 
-Pai 0.6.0 has three native drivers and 48 launch presets. Use
+Pai 0.7.0 has three native drivers and 48 launch presets. Use
 `pai ls --harnesses --installed` to find executables. This checks PATH only.
 For a live session use `pai --json read ID --capabilities` to see what the
 harness actually offers. Authentication stays in the harness.

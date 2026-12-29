@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 
-VERSION :: "0.6.0"
+VERSION :: "0.7.0"
 VERSION_JSON :: `{"schema_version":1,"version":"` + VERSION + `"}`
 HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the current directory
   --host HOST                     run on an SSH host with Pai and a matching checkout
