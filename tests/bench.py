@@ -1,4 +1,4 @@
-"""Benchmark a local executable. Options: --scale, --shell, --memory, --unicode, --pressure, --pages, --history, --native."""
+"""Benchmark a local executable. Options: --scale, --shell, --memory, --unicode, --varied, --pressure, --pages, --history, --native."""
 import json
 import os
 from pathlib import Path
@@ -152,13 +152,19 @@ def burst(driver=None):
     cli("stop", worker, "--close")
 
 
-def memory(unicode=False):
+def memory(mode):
     from concurrent.futures import ThreadPoolExecutor
     from time import sleep
     workers = [agent] + [cli("new", "--", sys.executable, peer)["id"] for _ in range(7)]
-    prompt = "unicode-result" if unicode else "large"
-    expected = ("".join("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192 for i in range(6))
-                if unicode else "x" * (6 * 131072))
+    if mode == "--unicode":
+        prompt = "unicode-result"
+        expected = "".join("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192 for i in range(6))
+    elif mode == "--varied":
+        prompt = "varied-result"
+        expected = "".join(chr(0x4E00 + i) for i in range(4096)) * 64
+    else:
+        prompt = "large"
+        expected = "x" * (6 * 131072)
     refs = [raw("send", w, prompt)["ref"] for w in workers]
     for ref in refs:
         raw("wait", ref)
@@ -168,7 +174,7 @@ def memory(unicode=False):
 
     cpu = cpu_seconds()
     start = perf_counter_ns()
-    rounds, repeats = (2, 5) if unicode else (4, 25)
+    rounds, repeats = (4, 25) if mode == "--memory" else (2, 5)
     with ThreadPoolExecutor(8) as pool:
         for _ in range(rounds):
             list(pool.map(fetch, refs * repeats))
@@ -354,9 +360,10 @@ with tempfile.TemporaryDirectory() as tmp:
         if "--history" in sys.argv[2:]:
             history()
             sys.exit(0)
-        if "--memory" in sys.argv[2:] or "--unicode" in sys.argv[2:]:
-            memory("--unicode" in sys.argv[2:])
-            sys.exit(0)
+        for mode in ("--memory", "--unicode", "--varied"):
+            if mode in sys.argv[2:]:
+                memory(mode)
+                sys.exit(0)
         if "--shell" in sys.argv[2:]:
             ref = cli("send", agent, "ping")["ref"]
             cli("wait", ref)

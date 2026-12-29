@@ -272,6 +272,12 @@ for line in sys.stdin:
             for i in range(6):
                 chunk("a" + ("派🚀e\u0301\n\t\"\\\x01" + str(i)) * 8192)
             finish(reason="end_turn" if text == "unicode-result" else "max_tokens")
+        elif text == "varied-result":
+            # More distinct characters than a window's escape cache can hold.
+            alphabet = "".join(chr(0x4E00 + i) for i in range(4096))
+            for _ in range(8):
+                chunk(alphabet * 8)
+            finish()
         elif text.startswith("large:"):
             for i in range(6):
                 chunk((text + "/" + str(i)).ljust(131072, "x"))
