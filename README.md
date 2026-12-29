@@ -77,9 +77,11 @@ pai wait "$followup" --result
 pai stop "$worker" --close
 ```
 
-To let an agent delegate on your behalf, run `pai install` and choose its
-harness. Restart the harness and ask it to use Pai. `pai install skill` installs
-just the instructions. `pai uninstall` removes selected integrations.
+Run `pai install` to choose harnesses or `pai install --all` for detected
+harnesses and Zsh. Restart the harness and ask it to use Pai. Use
+`pai install skill` for instructions only or `pai install zsh` for
+[faster shell calls](docs/guide.md#faster-calls-from-zsh). `pai uninstall`
+removes selected integrations.
 
 ## How it works
 

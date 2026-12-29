@@ -38,6 +38,7 @@ HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the cur
   hook add EVENT ./PROGRAM [--timeout S]  register a local callback
   hook ls | hook remove ID          inspect or remove callbacks
   install | uninstall [integrations] [--all | TARGET ...] [--list | --dry-run]
+  install zsh | uninstall zsh      manage the fast path in Zsh startup
   install skill [TARGET ...] [--list | --dry-run]   set up the Pai skill
   uninstall skill [TARGET ...] [--dry-run]         undo setup
   --schema                         print the JSON response schema
@@ -496,7 +497,7 @@ cli :: proc(argv: []string) {
 		return
 	}
 	if len(args) == 2 && args[0] == "--shell" && args[1] == "zsh" {
-		script := #load("pai.zsh", string)
+		script := ZSH_SCRIPT
 		if machine {fmt.println(encode(Obj{"schema_version" = i64(1), "shell" = "zsh", "script" = script}))} else {fmt.print(script)}
 		return
 	}

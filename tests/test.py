@@ -1436,6 +1436,87 @@ def agy_observations(config):
     print("AGY project and user hook directories, workspace identity and isolation passed")
 
 
+def zsh_install():
+    from shutil import which
+    home = root / "zsh home"
+    home.mkdir()
+    path = root / "zsh tools"
+    path.mkdir()
+    zsh = which("zsh")
+    (path / "zsh").symlink_to(zsh)
+    (path / "pai").symlink_to(pai)
+    previous = env.copy()
+    env.update(HOME=str(home), PATH=str(path))
+    for key in ("CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "ZDOTDIR"):
+        env.pop(key, None)
+    try:
+        rc = home / ".zshrc"
+        assert not call("install", "skill", "--all")["targets"]
+        assert "zsh" not in {t["target"] for t in call("install", "skill", "--list")["targets"]}
+        call("install", "skill", "zsh", code=2)
+        call("install", "zsh", sender="untrusted", code=1)
+        row, = call("install", "--all", "--dry-run")["targets"]
+        assert row["target"] == "zsh" and row["status"] == "would_install"
+        assert row["path"] == str(rc) and not rc.exists()
+        call("install", "--all")
+        owned = rc.read_bytes()
+        assert owned.count(b"# >>> pai zsh ") == 1
+        assert call("install", "zsh")["targets"][0]["status"] == "installed"
+        assert rc.read_bytes() == owned and not state.exists()
+        # Keep startup independent of system-wide Zsh files that reset PATH.
+        (home / ".zshenv").write_text('export PATH="$TEST_BIN"\n')
+        cmd = 'whence -w pai >&2; [[ $functions[pai] == *zsocket* ]] && pai --json --version'
+        shell = subprocess.run([zsh, "-dic", cmd], cwd=project, env={**env, "TEST_BIN": str(path)},
+                               timeout=5, capture_output=True)
+        assert shell.returncode == 0, (shell.stderr, shell.stdout[:200])
+        assert json.loads(shell.stdout)["schema_version"] == 1
+        call("uninstall", "skill", "--all")
+        assert rc.read_bytes() == owned
+        env["PATH"] = ""
+        call("uninstall", "--all")
+        assert not rc.exists()
+        env["PATH"] = str(path)
+        env["ZDOTDIR"] = str(home / "custom config")
+        rc = Path(env["ZDOTDIR"]) / ".zshrc"
+        rc.parent.mkdir()
+        for original in (b"", b"export BEFORE=1", b"# my config\n"):
+            rc.write_bytes(original)
+            rc.chmod(0o640)
+            call("install", "zsh")
+            assert rc.read_bytes().startswith(original) and not (home / ".zshrc").exists()
+            call("uninstall", "zsh")
+            assert rc.read_bytes() == original and rc.stat().st_mode & 0o777 == 0o640
+        call("install", "zsh")
+        with rc.open("ab") as f:
+            f.write(b"export AFTER=2\n")
+        call("uninstall", "zsh")
+        assert rc.read_bytes() == b"# my config\nexport AFTER=2\n"
+        manual = b'eval "$(pai --shell zsh)"\n'
+        rc.write_bytes(manual)
+        for op in ("install", "uninstall"):
+            assert call(op, "zsh")["targets"][0]["status"] == "manual"
+            assert rc.read_bytes() == manual
+        for broken in (owned.replace(b"zsocket", b"edited"), owned * 2, owned[:-10], b"bad\0data"):
+            rc.write_bytes(broken)
+            for op in ("install", "uninstall"):
+                call(op, "zsh", code=1)
+                assert rc.read_bytes() == broken
+        rc.unlink()
+        rc.symlink_to(home / "unowned")
+        call("install", "zsh", code=1)
+        assert rc.is_symlink() and not rc.exists()
+        rc.unlink()
+        rc.symlink_to("/nix/store/example-home-manager-files/.config/zsh/.zshrc")
+        for op in ("install", "uninstall"):
+            rows = call(op, "--all")["targets"]
+            assert next(r for r in rows if r["target"] == "zsh")["status"] == "managed"
+            assert rc.is_symlink()
+        print("Zsh startup, automatic install, managed configs and exact rollback passed")
+    finally:
+        env.clear()
+        env.update(previous)
+
+
 def integrations():
     home = root / "integrations"
     home.mkdir()
@@ -1444,7 +1525,7 @@ def integrations():
     for name in ("claude", "pi", "agy", "codex", "fx", "grok", "copilot", "kiro-cli", "opencode", "muse"):
         (path / name).symlink_to(sys.executable)
     previous = env.copy()
-    for key in ("CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"):
+    for key in ("CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "ZDOTDIR"):
         env.pop(key, None)
     env.update(HOME=str(home), PATH=str(path))
     try:
@@ -1777,6 +1858,7 @@ with tempfile.TemporaryDirectory() as tmp:
         kill()
         state = root / "coord"
         env["PAI_HOME"] = str(state)
+        zsh_install()
         integrations()
         kill()
         state = root / "hooks"

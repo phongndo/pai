@@ -58,8 +58,8 @@ pai stop "$worker" --close
 
 ## Install integrations
 
-Run `pai install` for the picker, or name the harnesses. Each selected
-target gets the skill and, where supported, a passive lifecycle observer.
+Run `pai install` for the picker, or name the targets. Each selected
+harness gets the skill and, where supported, a passive lifecycle observer.
 Use `pai install skill` to install only the skill. Setup runs locally without
 starting the daemon, downloading packages, logging in or granting native trust.
 
@@ -67,14 +67,17 @@ starting the daemon, downloading packages, logging in or granting native trust.
 pai --json install --list
 pai install --all --dry-run
 pai install codex claude pi
+pai install zsh
 pai install --all
+pai uninstall zsh
 pai uninstall claude
 pai uninstall --all
 ```
 
 `install integrations` is an alias. Both installers accept names, numbers or
-`--all`. The latter selects detected native CLIs on PATH. `uninstall --all`
-also checks paths for harnesses you have removed. Shared skill installation
+`--all`. The latter selects detected native CLIs and Zsh on PATH.
+`install skill --all` skips shell setup. `uninstall --all` also checks
+paths for tools you have removed. Shared skill installation
 and removal always require the explicit `shared` target. Press Enter on an
 empty selection to cancel. For unattended use, pass targets or a selection flag.
 
@@ -181,18 +184,27 @@ the outcome and any live operator ticket.
 
 ## Faster calls from Zsh
 
-With the matching Pai executable on PATH, load the integration once in an existing Zsh.
+`pai install zsh` adds a checksum-protected copy of the shell function to
+`$ZDOTDIR/.zshrc`, defaulting to `~/.zshrc`. Open a new interactive Zsh
+to use it. Zsh loads the function without running a process at startup.
+Repeat the install after an upgrade. `pai uninstall zsh` removes the block
+and preserves other edits. An edited block causes a conflict.
+
+Pai leaves an existing manual loader (`manual`) and symlinks into the Nix
+store (`managed`) untouched. For Home Manager, put the following loader
+in `programs.zsh.initContent` after setting up PATH. It also works in an
+existing shell or at the start of a non-interactive batch.
 
 ```zsh
 eval "$(pai --shell zsh)"
-pai --json ls
 ```
 
 The [shell function](../src/pai.zsh) opens the local Unix socket directly.
 The daemon runs the same Odin argument parser, workspace checks and output
 formatter. Each invocation owns its connection. A blocked wait leaves other
 connections free. No helper process stays running. The function requires the
-Zsh socket, stat and system modules. It never edits shell configuration.
+Zsh socket, stat and system modules. `whence -w pai` should print
+`pai: function` when the integration is loaded.
 
 The first call can still launch the executable to start the daemon. So do
 `new`, `send --resume`, stdin sends, harness discovery and calls with long
