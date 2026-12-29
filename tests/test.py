@@ -1847,6 +1847,7 @@ def automation():
                dict(cmd="ls", cwd="/"), dict(cmd="ls", sender=sid), dict(cmd="ls", tag=1),
                dict(cmd="send", id=sid, message="x\0x"), dict(cmd="send", id="mini/"+sid, message="x"),
                dict(cmd="wait", refs=["--project"]), dict(cmd="read", id="@one", events=True, limit=51),
+               dict(cmd="stop", id="@one", prune=2**64),dict(cmd="read", id="@one", limit=2**64+1),
                dict(cmd="new", harness="--", argv=launch), dict(cmd="new", argv=["./missing"]),
                dict(cmd="hook"), dict(cmd="install"), dict(cmd="send", id=sid, message="x", compact=True)]
     end = batch([(row,2) for row in invalid] + [
@@ -1864,6 +1865,22 @@ def automation():
     p = subprocess.run([pai, "--jsonl"], cwd=project, env={**env,"PAI_HOOK":"1"},
                        input=b'{"cmd":"ls"}\n', capture_output=True, timeout=5)
     assert p.returncode == 1
+    with subprocess.Popen([pai,"--jsonl"],cwd=project,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as pr:
+        def live():
+            pr.stdin.write(b'{"cmd":"ls"}\n')
+            pr.stdin.flush()
+            return json.loads(pr.stdout.readline())
+        assert live()["exit_code"] == 0
+        moved = root / "moved"
+        project.rename(moved)
+        project.mkdir()
+        try:
+            assert live()["response"]["error"]["code"] == "workspace_unavailable"
+        finally:
+            project.rmdir()
+            moved.rename(project)
+            pr.stdin.close()
+        assert pr.wait(timeout=5) == 0
     print("typed command schemas, ordered JSONL dispatch, collection, framing and identity passed")
 
 

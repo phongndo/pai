@@ -37,10 +37,30 @@ stream_request :: proc(line, cwd, sender: string, tag: ^string) -> (int, string)
 		   strings.contains(label, "\x00") {return client_error("invalid tag")}
 		tag^ = label
 	}
+	// json.Value narrows integer tokens to i64, even with wrap checking
+	// on typed fields. Never let a huge retention count become prune 0.
+	parser := json.make_parser(line, .JSON, true)
+	for parser.curr_token.kind != .EOF {
+		token := parser.curr_token
+		if token.kind == .Invalid ||
+		   (token.kind == .Integer && token.text != "0" && !valid_turn(token.text)) {
+			return client_error("expected a nonnegative 64-bit integer")
+		}
+		json.advance_token(&parser)
+	}
 	args, issue := command_args(o)
 	if issue != "" {return client_error(issue)}
 	r, why, ok := parse(args, cwd, sender, &machine, true, true)
 	if !ok {return client_error(why)}
+	// A checkout can be renamed or replaced while stdin is open. Do not
+	// address the replacement using the previous directory's identity.
+	here, there: p.stat_t
+	if p.stat(".", &here) != .OK ||
+	   p.lstat(cs(cwd), &there) != .OK ||
+	   here.st_dev != there.st_dev ||
+	   here.st_ino != there.st_ino {
+		return client_error("workspace changed, reopen the stream", 1, .workspace_unavailable)
+	}
 	return invoke(r)
 }
 
