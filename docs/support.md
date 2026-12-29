@@ -29,6 +29,13 @@ stand-in SSH command. Rex runs the ordinary CLI on the target machine.
 
 ### Live checks on macOS
 
+**Source build, 2026-12-28.** Antigravity 1.6.4 completed 16 scoped reviews
+with `gemini-helium` at `medium` effort. For the first 12, turn receipts,
+completion events and callbacks matched one for one. Four further reviews
+used `new --async` on a single JSONL stream. All four sessions confirmed
+both settings and reported context occupancy. No billable token totals
+were available from these runs.
+
 **0.5.1** fixed an issue found by running Antigravity 1.6.4 with real
 [workspace hooks](https://antigravity.google/docs/hooks/?tab=cli) and the
 [skill](https://antigravity.google/docs/skills?tab=cli). The test installed

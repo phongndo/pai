@@ -163,7 +163,9 @@ deadline retires that worker and makes the dispatched outcome uncertain.
 [Black-box tests](tests/test.py) cover the SQL guards, wait graph, driver
 ordering, permission races, installer conflicts, observer routing, recovery
 and callback attempts. [Scale tests](tests/scale.py) kill the daemon with
-100 active and 100 queued turns and check every receipt on reload.
+up to 100 active and 100 queued turns. They check that each cancelled turn
+stays cancelled, each interrupted turn stays uncertain and each queued turn
+runs once after resume.
 [Observer smoke tests](tests/observers.py) exercise installed CLIs without
 model prompts. See the [validation notes](docs/support.md#live-checks-on-macos)
 for coverage that required a real login.

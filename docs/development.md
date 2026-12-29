@@ -110,8 +110,15 @@ python3 tests/bench.py result/bin/pai --pages
 python3 tests/bench.py result/bin/pai --history
 python3 tests/bench.py result/bin/pai --native
 python3 tests/observers.py result/bin/pai  # optional installed CLIs, no model prompts
-python3 tests/scale.py result/bin/pai  # opt-in, 100 real mock processes
+# Opt in to 10, 50 or 100 simultaneous mock workers (defaults to 100).
+for n in 10 50 100; do python3 tests/scale.py result/bin/pai "$n"; done
 ```
+
+The scale test opens workers from one ordered JSONL stream. It times
+durable receipts separately from setup and work. With queues full, it
+checks admission, cancellation and independent work, then kills the daemon.
+After restart it checks every receipt and replays the completion feed through
+the final `children.settled` event.
 
 A direct Odin build uses system SQLite 3.38+ with development files.
 The integration tests use Python 3, jsonschema and Zsh from the development shell. The Linux
