@@ -743,6 +743,14 @@ def drivers():
             assert page["events"][0]["kind"] == "queued"
             assert int(page["cursor"]) > int(cursor)
             wait(ref)
+        if name == "pi":
+            for prompt, expected in (
+                ("multi-usage", dict(scope="message", input_tokens=85, output_tokens=11, reports=2)),
+                ("too-many-reports", dict(scope="message", truncated=True)),
+            ):
+                sample = send(sid, prompt)
+                wait(sample)
+                assert call("read", sample, "--progress")["progress"]["usage"] == expected
         call("stop", sid, "--close")
         assert call("read", sid, "--capabilities")["wake"] == "eligible"
         wake = ("send", sid, "--key", "wake", "--wake", "follow again")
@@ -1942,6 +1950,20 @@ def inspection():
     assert call("read", first, "--progress")["progress"]["pruned"]
     kill()
     assert call(*args, *program, stdin=text)["ref"] == first
+    bad = ("new", "--key", "failed", "--prompt", "once", *program, "wrong")
+    failed = call(*bad, code=1)
+    assert wait(failed["ref"], 5)["status"] == "failed"
+    assert call(*bad, code=1)["ref"] == failed["ref"]
+    # A byte-limited page can be empty even when an older match exists.
+    worker = new()
+    older = send(worker, "find-older")
+    for _ in range(3):
+        wait(send(worker, "large"))
+    for target in (worker, "--project"):
+        query = ("read", target, "--grep", "find-older")
+        page = call(*query)
+        assert page["scanned"] == 3 and page["truncated"] and not page["matches"]
+        assert call(*query, "--before", page["before"])["matches"][0]["ref"] == older
     for mode in ("usage","v2-usage"):
         worker = new(mode)
         sample = call("read",worker,"--context")

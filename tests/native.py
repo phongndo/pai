@@ -132,6 +132,8 @@ def codex():
             assert receive() == dict(id=7, result=dict(decision="accept"))
         if text != "burst":
             out(method="item/completed", params=dict(**ids, item=dict(type="commandExecution", id="t", command="PRIVATE")))
+        if text == "follow":
+            out(method="thread/tokenUsage/updated", params=dict(**ids, tokenUsage=dict(total=dict(inputTokens=70, outputTokens=5))))
         out(method="thread/tokenUsage/updated", params=dict(**ids, tokenUsage=dict(total=dict(inputTokens=80, outputTokens=9), last=dict(totalTokens=72), modelContextWindow=4000)))
         out(method="item/completed", params=dict(**ids, item=dict(type="agentMessage", text="echo " + text)))
         out(method="item/completed", params=dict(**ids, item=dict(type="agentMessage", text="PRIVATE", phase="commentary")))
@@ -220,6 +222,9 @@ def pi():
             assert receive() == dict(type="extension_ui_response", id="dialog", cancelled=True)
             out(type="message_end", message=dict(role="assistant", stopReason="error"))
             out(type="agent_end")
+            if text in ("multi-usage", "too-many-reports"):
+                for _ in range(1 if text == "multi-usage" else 256):
+                    out(type="message_end", message=dict(role="assistant", stopReason="toolUse", usage=dict(input=5, output=2)))
             out(type="message_end", message=dict(role="assistant", stopReason="stop",
                 content=[dict(type="thinking", text="PRIVATE"), dict(type="text", text="echo " + text)],
                 usage=dict(input=80, output=9)))
