@@ -146,13 +146,13 @@ deadline retires that worker and makes the dispatched outcome uncertain.
 | --- | --- |
 | [Opening](src/opening.odin) | Initialize the selected driver, create or load a session and confirm identity. ACP offers v2 and accepts v1 or v2. Replay during load cannot enter a new answer. [Selection](src/settings.odin) advances through setup, model and effort as needed. An unsupported or unconfirmed choice fails setup. |
 | [Commands](src/acp.odin) | Pending → advertised list or explicit empty list. Recheck a queued slash command after reload. Missing list → `Awaiting_Commands` for up to 3 s → recheck or go offline with the queue intact. A revoked command fails only that turn. |
-| [ACP v1](src/foreground.odin) | Prompt reply → RPC error or explicit stop reason. `end_turn` succeeds. A malformed reply loses the worker. |
-| [ACP v2](src/foreground.odin) | Join three signals in any valid order. Insertion ID must match the user echo and foreground activity must go working → idle. Ignore initial idle. Allow 60 s after activity ends to reconcile. A rejection waits out active work. Conflicting identity disconnects. A missing final reason gives `incomplete`. |
+| [ACP v1](src/foreground.odin) | Prompt reply → RPC error or explicit stop reason. `end_turn` succeeds unless the turn ends on a standalone ACP quota warning chunk (`quota_exceeded`). A malformed reply loses the worker. |
+| [ACP v2](src/foreground.odin) | Join three signals in any valid order. Insertion ID must match the user echo and foreground activity must go working → idle. Ignore initial idle. Allow 60 s after activity ends to reconcile. A rejection waits out active work. Conflicting identity disconnects. Standalone ACP quota warning messages on `end_turn` fail with `quota_exceeded`. A missing final reason gives `incomplete`. |
 | [Codex](src/codex.odin) | Start acknowledgement and turn ID → matching `turn/completed`. Interrupt waits for an ID. Only one steer can be pending on an acknowledged prompt. Matching reply → steered or failed. Treat an unmatched request as uncertain. |
 | [Claude](src/claude.odin) | Accumulate fault and interrupt acknowledgement → check result identity, subtype, error flag, result text and stop reason. Interrupt acknowledgement alone cannot finish the turn. |
 | [Pi](src/pi.odin) | Prompt acceptance and `agent_settled` can arrive in either order. `agent_end` can precede retries. Map the last assistant stop, abort, failure or missing/partial answer to the outcome. |
 | [Compaction and usage](src/native.odin) | Idle Codex and Pi sessions can accept a compaction turn. Codex correlates native turn completion. Pi checks the compact reply. Context reports are optional and tied to a turn. A billing total cannot replace a window estimate. |
-| [Retirement](src/process.odin) | Optional idle expiry requires reload support and a prior success. Clean release closes input → after 1 s TERM → after 500 ms KILL if needed → reap. A broken transport takes the kill path immediately. |
+| [Retirement](src/process.odin) | Idle expiry (default 600 s, 0 to disable) requires reload support and a `done` latest turn. Clean release closes input → after 1 s TERM → after 500 ms KILL if needed → reap. A broken transport takes the kill path immediately. |
 
 ## Three distinct integration lifecycles
 

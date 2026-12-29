@@ -6,7 +6,7 @@ import "core:os"
 import "core:strings"
 import p "core:sys/posix"
 
-VERSION :: "0.8.0"
+VERSION :: "0.8.1"
 VERSION_JSON :: `{"schema_version":1,"version":"` + VERSION + `"}`
 HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the current directory
   --host HOST                     run on an SSH host with Pai and a matching checkout

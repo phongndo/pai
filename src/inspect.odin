@@ -149,24 +149,22 @@ progress :: proc(r: Request, s: Row) -> Obj {
 }
 
 turn_progress :: proc(id, turn: string) -> Obj {
-	t := one(
-		`select status,pruned,length(cast(prompt as blob)) prompt_bytes,
-		length(cast(result as blob)) result_bytes,unixepoch() now,
-        (select count(*) from events where id=?1 and turn=?2 and kind='tool_call') tool_calls
-        from turns where id=?1 and turn=?2`,
-		id,
-		turn,
-	)
+	t := one("select status,pruned,unixepoch() now from turns where id=? and turn=?", id, turn)
 	p := Obj {
 		"status" = t["status"],
 		"pruned" = t["pruned"] != "",
 		"usage"  = nil,
 	}
 	if t["pruned"] != "" {return p}
-	p["prompt_bytes"] = i64(num(t["prompt_bytes"]))
-	p["result_bytes"] = i64(num(t["result_bytes"]))
+	turn_num := num(turn)
+	p["prompt_bytes"] = i64(column_bytes("prompt", turn_num))
+	p["result_bytes"] = i64(column_bytes("result", turn_num))
 	p["usage"] = usage_report(id, turn)
-	p["tool_calls"] = i64(num(t["tool_calls"]))
+	p["tool_calls"] = i64(
+		num(
+			one("select count(*) n from events where id=? and turn=? and kind='tool_call'", id, turn)["n"],
+		),
+	)
 	report := one(
 		`select data from events indexed by turn_signals where ` +
 		NON_TOOL +

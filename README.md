@@ -27,7 +27,7 @@ Set `PAI_NO_SETUP=1` to skip the picker or `PAI_INSTALL_DIR` to change the desti
 <summary>mise, Nix, npm and manual downloads</summary>
 
 ```sh
-mise use -g github:phongndo/pai@0.8.0
+mise use -g github:phongndo/pai@0.8.1
 nix profile add github:phongndo/pai#pai-bin
 npm install -g https://github.com/phongndo/pai/releases/latest/download/pai.tgz
 ```

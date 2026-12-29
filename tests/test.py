@@ -613,6 +613,19 @@ def contracts():
     call("stop", legacy, "--close")
     assert not caps(legacy)["live"] and caps(legacy)["commands"] == "unknown"
     assert call("send", legacy, "--resume")["model"] == "large"
+    banner = new()
+    q_ref = send(banner, "quota-banner")
+    q_out = wait(q_ref, 5)
+    assert q_out["status"] == "failed" and q_out["error"]["code"] == "quota_exceeded"
+    assert not q_out["error"]["retryable"] and "Resets in 1h3m20s." in q_out["error"]["message"]
+    assert "partial progress" in read(q_ref)["result"]
+    qe_ref = send(banner, "quota-banner-emoji")
+    qe_out = wait(qe_ref, 5)
+    assert qe_out["status"] == "failed" and qe_out["error"]["code"] == "quota_exceeded"
+    for benign in ("quota-prose", "quota-midline", "quota-then-tool", "quota-then-text"):
+        assert wait(send(banner, benign))["status"] == "done"
+    assert call("stop", banner, "--close")["status"] == "offline"
+    assert call("stop", banner, "--close")["status"] == "offline"
     pending = new("pending")
     assert caps(pending)["commands"] == "pending"
     assert call("send", pending, "/echo", code=1)["error"]["code"] == "commands_pending"
@@ -879,7 +892,7 @@ def drivers():
 
 
 def run():
-    assert call("--version")["version"] == "0.8.0"
+    assert call("--version")["version"] == "0.8.1"
     call("send", code=2)
     with ThreadPoolExecutor(8) as pool:
         assert all(r["sessions"] == [] for r in pool.map(lambda _: call("ls"), range(12)))
@@ -1376,7 +1389,8 @@ def result_streams():
 
 
 def resources():
-    state.mkdir(mode=0o700)
+    assert call("ls", "--health")["limits"]["idle_seconds"] == 600
+    kill()
     config = state / "limits.json"
     config.write_text('{"workres": 2}')
     assert not call("ls", "--health")["limits_valid"]
@@ -1412,6 +1426,7 @@ def resources():
             break
         time.sleep(0.05)
     assert call("ls", "--health")["dormant_here"] == 1
+    assert call("stop", b, "--close")["status"] == "offline"
     cursor = call("read", b, "--events")["events"][0]["seq"]
     notice = ("send", b, "--key", "ping", "--notify", "ready")
     posted = call(*notice, sender=a)
@@ -1423,6 +1438,10 @@ def resources():
     assert read(b)["ref"] == later and call("read", b)["status"] == "offline"
     call("send", b, "--notify", "a" * 4097, code=2)
     call("send", b, "--resume")
+    assert wait(send(b, "fail"), 5)["status"] == "failed"
+    after_fail = call("read", b, "--events")["events"][0]["seq"]
+    call("wait", b, "--event", "session.closed", "--after", after_fail, "--timeout", "2", code=4)
+    assert call("read", b)["status"] == "idle"
     assert call("read", a)["active_ref"] == held
     call("stop", held)
     wait(second)

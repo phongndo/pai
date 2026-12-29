@@ -4,11 +4,11 @@ set -eu
 
 fail() { printf 'pai install: %s\n' "$*" >&2; exit 1; }
 repo=phongndo/pai
-version=${PAI_VERSION:-0.8.0}
+version=${PAI_VERSION:-0.8.1}
 tag=v${version#v}
 dir=${PAI_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}
 case "$dir" in /*) ;; *) fail "PAI_INSTALL_DIR must be an absolute path" ;; esac
-case "$tag" in v[0-9]*) ;; *) fail "expected a version like 0.8.0" ;; esac
+case "$tag" in v[0-9]*) ;; *) fail "expected a version like 0.8.1" ;; esac
 case "${tag#v}" in *[!0-9.]*) fail "invalid version" ;; esac
 
 case "$(uname -s)" in

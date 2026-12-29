@@ -47,8 +47,8 @@ commit_mailbox :: proc(x: ^Agent) {
 		if t == nil {
 			if limits.idle_seconds > 0 &&
 			   one(
-				   "select id from sessions where id=? and can_load=1 and exists(select 1 from turns where id=? and status='done')",
-				   x.sid,
+				   `select id from sessions where id=?1 and can_load=1
+				   and (select status from turns where id=?1 order by turn desc limit 1)='done'`,
 				   x.sid,
 			   ) !=
 				   nil {
@@ -248,6 +248,37 @@ select_option :: proc(c: ^Client, x: ^Agent, r: Choice) {
 	)
 }
 
+// Antigravity ACP turns HTTP 429 quota exhaustion into a standalone
+// warning chunk followed by stopReason="end_turn". Match only the
+// exact single-line banner shape so assistant prose mentioning quota
+// can never trip it. Check the warning prefix first to reject normal
+// chunks on byte 0.
+acp_quota_banner :: proc(text: string) -> bool {
+	t := strings.trim_space(text)
+	if len(t) == 0 || len(t) > 256 {return false}
+	if !strings.has_prefix(t, "⚠ ") && !strings.has_prefix(t, "⚠️ ") {return false}
+	return(
+		!strings.contains_rune(t, '\n') &&
+		(strings.contains(t, "quota reached.") || strings.contains(t, "Quota reached.")) \
+	)
+}
+
+clear_quota :: proc(work: ^Running) {
+	if work == nil {return}
+	work.quota_start = 0
+	if f, ok := work.progress.(^Foreground); ok {f.quota_message = 0}
+}
+
+acp_quota_reason :: proc(work: ^Running) -> string {
+	if work == nil {return ""}
+	if f, ok := work.progress.(^Foreground); ok {
+		if f.quota_message <= 0 || f.quota_message > len(f.messages) {return ""}
+		return strings.clone(strings.trim_space(string(f.messages[f.quota_message - 1].text[:])))
+	}
+	if work.quota_start <= 0 || work.quota_start > len(work.answer) {return ""}
+	return strings.clone(strings.trim_space(string(work.answer[work.quota_start - 1:])))
+}
+
 update :: proc(x: ^Agent, params: Obj) {
 	u := obj(params["update"])
 	kind := str(u["sessionUpdate"])
@@ -285,6 +316,7 @@ update :: proc(x: ^Agent, params: Obj) {
 	}
 	switch kind {
 	case "plan", "plan_update", "plan_removed":
+		clear_quota(work)
 		event(x.sid, dec(work.turn), kind, "", encode(plan_progress(u)))
 	case "agent_message_chunk":
 		content := obj(u["content"])
@@ -294,7 +326,17 @@ update :: proc(x: ^Agent, params: Obj) {
 				disconnect(x, "answer exceeds 1 MiB", .resource_limit)
 				return
 			}
+			if len(strings.trim_space(text)) > 0 {
+				at_line_start :=
+					len(work.answer) == 0 ||
+					work.answer[len(work.answer) - 1] == '\n' ||
+					strings.has_prefix(text, "\n")
+				work.quota_start =
+					len(work.answer) + 1 if at_line_start && acp_quota_banner(text) else 0
+			}
 			append_answer(work, transmute([]byte)text)
+		} else {
+			work.quota_start = 0
 		}
 	}
 }
@@ -310,6 +352,7 @@ acp_progress :: proc(x: ^Agent, work: ^Running, m: Obj, batch: ^bool) -> bool {
 	kind := str(u["sessionUpdate"])
 	if kind != "tool_call" && kind != "tool_call_update" {return false}
 	if work != nil && str(params["sessionId"]) == x.native {
+		clear_quota(work)
 		begin_progress(batch)
 		event(x.sid, dec(work.turn), kind, "", encode(tool_patch(u)))
 	}

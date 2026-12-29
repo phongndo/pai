@@ -85,18 +85,52 @@ can_delegate :: proc(c: ^Client, r: Request) -> bool {
 	return true
 }
 
-// Keep the group predicate explicit so SQLite can use the partial
-// index. Only compile-time SQL reaches the statement cache.
+// Keep parent and group predicates explicit so SQLite can use the
+// children_by_parent and grouped indexes. Only compile-time SQL enters
+// the statement cache.
 scoped_sessions :: proc(r: Request, parent: string, $columns, $suffix: string) -> [dynamic]Row {
 	if r.scope != "" && parent == "" {return nil}
-	scope :: " from visible s where s.cwd=?1 and (?2='' or s.parent=?2) and s.id!=?3"
-	if r.group == "" {return query(cstring(columns + scope + suffix), r.cwd, parent, r.id)}
+	if parent != "" {
+		if r.group == "" {
+			return query(
+				cstring(
+					columns +
+					" from visible s where s.parent=?1 and s.cwd=?2 and s.id!=?3" +
+					suffix,
+				),
+				parent,
+				r.cwd,
+				r.id,
+			)
+		}
+		return query(
+			cstring(
+				columns +
+				" from visible s where s.parent=?1 and s.cwd=?2 and s.id!=?3 and s.group_label!='' and s.group_label=?4" +
+				suffix,
+			),
+			parent,
+			r.cwd,
+			r.id,
+			r.group,
+		)
+	}
+	if r.group == "" {
+		return query(
+			cstring(columns + " from visible s where s.cwd=?1 and s.id!=?2" + suffix),
+			r.cwd,
+			r.id,
+		)
+	}
 	return query(
-		cstring(columns + scope + " and s.group_label!='' and s.group_label=?4" + suffix),
+		cstring(
+			columns +
+			" from visible s where s.cwd=?1 and s.group_label!='' and s.group_label=?2 and s.id!=?3" +
+			suffix,
+		),
 		r.cwd,
-		parent,
-		r.id,
 		r.group,
+		r.id,
 	)
 }
 
@@ -281,13 +315,65 @@ watch :: proc(c: ^Client, r: Request, until: int) {
 	wake(c, true)
 }
 
+poll_feed_scoped :: proc(s: Observing, $view, $topic: string) -> [dynamic]Row {
+	PAGE :: " order by seq limit 50"
+	if s.scope == "--children" {
+		if s.group == "" {
+			SQL :: cstring(
+				"select f.* from " +
+				view +
+				" f join sessions s on f.id=s.id where s.parent=?1 and s.cwd=?2 and f.seq>?3" +
+				topic +
+				" union all select f.* from " +
+				view +
+				" f where f.id=?1 and f.seq>?3 and f.event='children.settled'" +
+				topic +
+				PAGE,
+			)
+			when topic == "" {return query(SQL, s.sid, s.cwd, s.after)} else {return query(SQL, s.sid, s.cwd, s.after, s.filter)}
+		}
+		SQL :: cstring(
+			"select f.* from " +
+			view +
+			" f join sessions s on f.id=s.id where s.parent=?1 and s.cwd=?2 and s.group_label!='' and s.group_label=?4 and f.seq>?3" +
+			topic +
+			" union all select f.* from " +
+			view +
+			" f join sessions s on f.id=s.id where s.id=?1 and s.cwd=?2 and s.group_label!='' and s.group_label=?4 and f.seq>?3 and f.event='children.settled'" +
+			topic +
+			PAGE,
+		)
+		when topic == "" {return query(SQL, s.sid, s.cwd, s.after, s.group)} else {return query(SQL, s.sid, s.cwd, s.after, s.group, s.filter)}
+	}
+	if s.group == "" {
+		SQL :: cstring(
+			"select f.* from " +
+			view +
+			" f join sources s on f.id=s.id where f.seq>?1 and s.cwd=?2" +
+			topic +
+			PAGE,
+		)
+		when topic == "" {return query(SQL, s.after, s.cwd)} else {return query(SQL, s.after, s.cwd, s.filter)}
+	}
+	SQL :: cstring(
+		"select f.* from " +
+		view +
+		" f join sessions s on f.id=s.id where s.cwd=?2 and s.group_label!='' and s.group_label=?3 and f.seq>?1" +
+		topic +
+		PAGE,
+	)
+	when topic == "" {return query(SQL, s.after, s.cwd, s.group)} else {return query(SQL, s.after, s.cwd, s.group, s.filter)}
+}
+
 poll_feed :: proc(c: ^Client, s: Observing) {
 	// watch already verified a single session's workspace. Scoped feeds
-	// must instead check each source, including native presence records.
-	SCOPE :: ` f join sources s on f.id=s.id where f.seq>? and s.cwd=? and
-        (?='--project' or s.parent=? or (f.id=? and f.event='children.settled')) and (?='' or s.group_label=?)`
-	TOPIC :: ` and (case ? when 'completed' then event in ('turn.completed','turn.failed','turn.cancelled','turn.uncertain','turn.incomplete')
-        when 'blocked' then event in ('permission.requested','question.requested') else event=? end)`
+	// branch explicitly so SQLite uses children_by_parent and grouped indexes.
+	TOPIC_3 :: ` and (case ?3 when 'completed' then f.event in ('turn.completed','turn.failed','turn.cancelled','turn.uncertain','turn.incomplete')
+        when 'blocked' then f.event in ('permission.requested','question.requested') else f.event=?3 end)`
+	TOPIC_4 :: ` and (case ?4 when 'completed' then f.event in ('turn.completed','turn.failed','turn.cancelled','turn.uncertain','turn.incomplete')
+        when 'blocked' then f.event in ('permission.requested','question.requested') else f.event=?4 end)`
+	TOPIC_5 :: ` and (case ?5 when 'completed' then f.event in ('turn.completed','turn.failed','turn.cancelled','turn.uncertain','turn.incomplete')
+        when 'blocked' then f.event in ('permission.requested','question.requested') else f.event=?5 end)`
 	PAGE :: " order by seq limit 50"
 	rows: [dynamic]Row
 	if s.scope == "" {
@@ -295,37 +381,24 @@ poll_feed :: proc(c: ^Client, s: Observing) {
 			rows = query("select * from feed where id=? and seq>?" + PAGE, s.sid, s.after)
 		} else {
 			rows = query(
-				"select * from signals_feed where id=? and seq>?" + TOPIC + PAGE,
+				"select f.* from signals_feed f where f.id=?1 and f.seq>?2" + TOPIC_3 + PAGE,
 				s.sid,
 				s.after,
-				s.filter,
 				s.filter,
 			)
 		}
 	} else if s.filter == "" {
-		rows = query(
-			"select f.* from feed" + SCOPE + PAGE,
-			s.after,
-			s.cwd,
-			s.scope,
-			s.sid,
-			s.sid,
-			s.group,
-			s.group,
-		)
+		rows = poll_feed_scoped(s, "feed", "")
+	} else if s.scope == "--children" {
+		if s.group == "" {
+			rows = poll_feed_scoped(s, "signals_feed", TOPIC_4)
+		} else {
+			rows = poll_feed_scoped(s, "signals_feed", TOPIC_5)
+		}
+	} else if s.group == "" {
+		rows = poll_feed_scoped(s, "signals_feed", TOPIC_3)
 	} else {
-		rows = query(
-			"select f.* from signals_feed" + SCOPE + TOPIC + PAGE,
-			s.after,
-			s.cwd,
-			s.scope,
-			s.sid,
-			s.sid,
-			s.group,
-			s.group,
-			s.filter,
-			s.filter,
-		)
+		rows = poll_feed_scoped(s, "signals_feed", TOPIC_4)
 	}
 	if len(rows) > 0 {
 		reply(

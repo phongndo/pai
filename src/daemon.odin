@@ -96,6 +96,8 @@ Idle :: struct {
 Running :: struct {
 	// One-based offset of the final message when the driver identifies it.
 	final_start: int,
+	// One-based offset of a trailing standalone ACP quota banner chunk.
+	quota_start: int,
 	turn:        int,
 	answer:      [dynamic]byte,
 	large:       ^virtual.Arena,

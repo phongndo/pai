@@ -11,7 +11,7 @@ import p "core:sys/posix"
 Limits :: struct {
 	workers, queue, total_queue, idle_seconds, max_depth, descendants: int,
 }
-limits := Limits{128, 256, 4096, 0, 8, 512}
+limits := Limits{128, 256, 4096, 600, 8, 512}
 invalid_limits: bool
 
 load_limits :: proc() -> bool {

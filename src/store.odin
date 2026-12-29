@@ -353,6 +353,15 @@ session :: proc(id, cwd: string) -> Row {
 	return one("select * from sessions where id=? and cwd=?", id, cwd)
 }
 
+// Measure a TEXT/BLOB column from SQLite's cell header without reading
+// overflow pages into memory.
+column_bytes :: proc(column: cstring, turn: int) -> int {
+	blob: rawptr
+	if sqlite3_blob_open(db, "main", "turns", column, i64(turn), 0, &blob) != 0 {return 0}
+	defer check_db(sqlite3_blob_close(blob))
+	return int(sqlite3_blob_bytes(blob))
+}
+
 // Read at most the supplied window. Never hold a SQLite transaction or
 // page across poll. A changed length or invalid range ends only this read.
 result_window :: proc(turn, offset: int, buf: []byte) -> (text: string, size: int, ok: bool) {

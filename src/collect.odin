@@ -91,21 +91,46 @@ batch_progress :: proc(c: ^Client, r: Request, s: Row) {
 // Resolve all refs before registering a waiter. Materialize bodies only
 // when this snapshot can complete the call. A blocker always interrupts.
 collect_ready :: proc(c: ^Client, state: Waiting, immediate: bool) {
-	changed := immediate
-	if !changed {
-		for ref in state.refs {
-			id, _ := ref_parts(ref)
-			if dirty[id] {changed = true; break}
-		}
-	}
-	if !changed {return}
 	settled: [dynamic]Row
+	if !immediate {
+		dirty_active := false
+		for ref in state.refs {
+			id, turn := ref_parts(ref)
+			if !dirty[id] {continue}
+			t := one("select status,reason,failure from turns where id=? and turn=?", id, turn)
+			switch t["status"] {
+			case "running", "queued", "cancelling":
+				if wait_blocker(c, state, ref) {return}
+				dirty_active = true
+			case:
+				t["ref"] = ref
+				append(&settled, t)
+			}
+		}
+		if len(settled) == 0 || (state.all && dirty_active) {return}
+		if !state.all {
+			items := make(Arr)
+			for t in settled {
+				if state.brief {
+					id, turn := ref_parts(t["ref"])
+					append(&items, turn_brief(id, turn))
+				} else {append(&items, public_row(t))}
+			}
+			reply(c, Obj{"items" = items, "remaining" = i64(len(state.refs) - len(settled))})
+			return
+		}
+		clear(&settled)
+	}
 	for ref in state.refs {
 		id, turn := ref_parts(ref)
 		t := one("select status,reason,failure from turns where id=? and turn=?", id, turn)
 		switch t["status"] {
 		case "running", "queued", "cancelling":
-			if wait_blocker(c, state, ref) {return}
+			if immediate {
+				if wait_blocker(c, state, ref) {return}
+			} else if state.all {
+				return
+			}
 		case:
 			t["ref"] = ref
 			append(&settled, t)
@@ -148,15 +173,17 @@ checkpoint :: proc(c: ^Client, r: Request, parent: string) {
 		}
 		append(&items, item)
 	}
-	reply(
-		c,
-		Obj {
-			"checkpoint" = items,
-			"truncated" = more,
-			"cursor" = one(`select coalesce(max((select max(seq) from events where id=s.id)),0) n
-            from sources s where s.cwd=?1 and (?2='' or s.group_label=?2)`, r.cwd, r.group)["n"],
-		},
-	)
+	cursor: string
+	if r.group == "" {
+		cursor =
+			one(`select coalesce(max((select max(seq) from events where id=s.id)),0) n
+            from sources s where s.cwd=?`, r.cwd)["n"]
+	} else {
+		cursor =
+			one(`select coalesce(max((select max(seq) from events where id=s.id)),0) n
+            from sessions s where s.cwd=?1 and s.group_label!='' and s.group_label=?2`, r.cwd, r.group)["n"]
+	}
+	reply(c, Obj{"checkpoint" = items, "truncated" = more, "cursor" = cursor})
 }
 
 running_parent :: proc(x: ^Agent) -> bool {

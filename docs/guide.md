@@ -905,7 +905,7 @@ These defaults can be overridden in `$PAI_HOME/limits.json` (normally
 `~/.pai/limits.json`). The daemon reads the file at startup.
 
 ```json
-{"workers":128,"queue":256,"total_queue":4096,"idle_seconds":0,"max_depth":8,"descendants":512}
+{"workers":128,"queue":256,"total_queue":4096,"idle_seconds":600,"max_depth":8,"descendants":512}
 ```
 
 Limits count live or closing harness processes, queued turns per mailbox and
@@ -914,8 +914,9 @@ daemon checks retry keys before capacity and preserves accepted work. A full
 queue permits immediate dispatch on an idle session. An invalid file blocks
 new admissions until corrected and restarted. Workers must be 1–4096, queue
 limits 1–604800 and idle time 0–604800 seconds. Zero disables idle release.
-With a positive timeout only resumable workers that have completed a turn
-are released after an idle interval. Use `send ID --resume` to restore one.
+With a positive timeout only resumable workers whose latest turn is `done`
+are released after an idle interval. Use `send ID --wake` or `send ID --resume`
+to restore one.
 
 `max_depth` limits generations below the root (1–64). `descendants`
 limits total child creations anywhere under that root (1–604800). A closed
@@ -984,6 +985,7 @@ a reviewed summary to `pai send ID -`. No hidden reasoning or provider state is 
   and answer to 64 KiB with an ellipsis. Inspect `prompt_truncated`,
   `result_truncated` or `truncated`. Read a specific turn for its full stored
   exchange. Text is finalized at turn completion. Tool summaries are available earlier.
-  Idle expiry is disabled by default. To replace the daemon, finish work and close
+  Idle resumable workers expire after 10 minutes by default (`idle_seconds: 600`;
+  set `0` in `limits.json` to disable). To replace the daemon, finish work and close
   adapters, verify the PID recorded in `daemon.lock`, then terminate that daemon.
   The next CLI call starts the new binary.

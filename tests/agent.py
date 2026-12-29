@@ -431,6 +431,26 @@ for line in sys.stdin:
             emit(id=100, method="fs/read_text_file", params={"sessionId": session, "path": "/missing"})
         elif text == "limited":
             finish("partial", "max_tokens")
+        elif text == "quota-banner":
+            chunk("partial progress\n")
+            finish(
+                "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h3m20s.\n"
+            )
+        elif text == "quota-banner-emoji":
+            chunk("\n⚠️ Individual quota reached. Resets in 2m.\n")
+            finish("\n")
+        elif text == "quota-prose":
+            finish("Review note:\n⚠ Individual quota reached. should not fail normal prose.")
+        elif text == "quota-midline":
+            chunk("Error: ")
+            finish("⚠ Individual quota reached.")
+        elif text == "quota-then-tool":
+            chunk("\n⚠ Individual quota reached. Resets in 1m.\n")
+            update("tool_call", toolCallId="t-after", status="in_progress", title="check")
+            finish()
+        elif text == "quota-then-text":
+            chunk("\n⚠ Individual quota reached. Resets in 1m.\n")
+            finish("Recovered answer")
         else:
             chunk("echo ")
             finish(text)

@@ -91,8 +91,9 @@ acp_fault :: proc(x: ^Agent, err: Obj) -> Fault {
 	case 429:
 		return .rate_limited
 	}
-	// Only use explicit structured provider signals. Never match human
-	// diagnostic text, prompts or assistant output.
+	// Prefer explicit structured provider signals. The only text-level
+	// exception is acp_quota_banner in acp.odin for standalone AGY 429
+	// warning chunks that arrive with stopReason="end_turn".
 	switch str(obj(err["data"])["code"]) {
 	case "quota_exceeded", "insufficient_quota":
 		return .quota_exceeded

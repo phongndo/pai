@@ -58,9 +58,10 @@ Missing values are unknown. Never silently substitute another model.
   the ref, ticket and choices. Never self-approve or bypass sender identity.
   Resume waiting on the original requested ref after resolution. On
   `wait_cycle` return evidence or choose independent work.
-- Continue a session with `send ID --key KEY TEXT`. Inspect offline queues
-  before `send ID --resume`. Cancel a turn with `stop REF` and confirm its
-  outcome. Release finished workers with `stop ID --close`.
+- Continue a session with `send ID --key KEY TEXT` (add `--wake` if
+  idle-released after 10 min). Inspect offline queues before `send ID --resume`.
+  Cancel a turn with `stop REF` and confirm its outcome. Release finished
+  workers with `stop ID --close`.
 - For a fresh handoff preview `read REF --packet` first. `new NAME --from REF`
   already submits the packet. Send a curated summary when sensitive or large.
   Use `new codex --fork ID` only for an explicitly requested full-history fork.

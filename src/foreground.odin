@@ -23,17 +23,18 @@ Message :: struct {
 	text: [dynamic]byte,
 }
 Foreground :: struct {
-	reply:    union {
+	reply:         union {
 		Inserted,
 		Rejected,
 	},
-	activity: union {
+	activity:      union {
 		Working,
 		Ended,
 	},
-	echo:     string,
-	messages: [dynamic]Message,
-	size:     int,
+	echo:          string,
+	messages:      [dynamic]Message,
+	size:          int,
+	quota_message: int,
 }
 
 completion :: proc(x: ^Agent, reason: string, err: Obj) -> Completion {
@@ -45,6 +46,9 @@ completion :: proc(x: ^Agent, reason: string, err: Obj) -> Completion {
 	}
 	switch reason {
 	case "end_turn":
+		if msg := acp_quota_reason(active(x)); msg != "" {
+			return {.failed, msg, encode(problem(.quota_exceeded, msg))}
+		}
 		return {.done, reason, ""}
 	case "cancelled":
 		return {.cancelled, reason, ""}
@@ -158,27 +162,41 @@ foreground_message :: proc(x: ^Agent, u: Obj, kind: string) {
 	if _, ended := f.activity.(Ended); ended {return}
 	// A full message replaces accumulated chunks in place. Keep first-seen
 	// order even for interleaved streams. Only plaintext enters the answer.
-	m: ^Message
-	for &item in f.messages {if item.id == id {m = &item; break}}
-	if m == nil {
+	idx := -1
+	for &item, i in f.messages {if item.id == id {idx = i; break}}
+	if idx < 0 {
 		if len(f.messages) >= 256 {disconnect(x, "too many ACP messages", .resource_limit); return}
 		f.messages.allocator = heap
 		append(&f.messages, Message{id = keep(id), text = make([dynamic]byte, 0, 0, heap)})
-		m = &f.messages[len(f.messages) - 1]
+		idx = len(f.messages) - 1
 	}
+	m := &f.messages[idx]
 	blocks := arr(u["content"])
 	if kind == "agent_message" {
 		f.size -= len(m.text)
 		delete(m.text)
 		m.text = make([dynamic]byte, 0, 0, heap)
 	} else {blocks = Arr{u["content"]}}
+	saw_text := false
 	for b in blocks {
 		content := obj(b)
-		if str(content["type"]) != "text" {continue}
+		if str(content["type"]) != "text" {
+			f.quota_message = 0
+			continue
+		}
 		t := str(content["text"])
 		if f.size + len(t) >
 		   1024 * 1024 {disconnect(x, "answer exceeds 1 MiB", .resource_limit); return}
 		append(&m.text, ..transmute([]byte)t)
 		f.size += len(t)
+		if len(t) > 0 {saw_text = true}
+	}
+	if saw_text {
+		text := string(m.text[:])
+		if acp_quota_banner(text) {
+			f.quota_message = idx + 1
+		} else if len(text) > 0 {
+			f.quota_message = 0
+		}
 	}
 }

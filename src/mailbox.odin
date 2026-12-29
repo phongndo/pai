@@ -605,7 +605,12 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt, r: Request) {
 	}
 	if s["status"] == "starting" {fail(c, "session is starting", 1, .session_busy); return}
 	if x == nil || s["status"] != "idle" {
-		fail(c, "session unavailable, check ls and send ID --resume", 1, .session_offline)
+		fail(
+			c,
+			"session unavailable, check ls and use send ID --wake or send ID --resume",
+			1,
+			.session_offline,
+		)
 		return
 	}
 	if command_name(m.text) != "" &&
@@ -630,7 +635,17 @@ submit :: proc(c: ^Client, x: ^Agent, s: Row, m: Prompt, r: Request) {
 
 stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 	if r.mode == "--close" {
-		if x == nil {fail(c, "close requires an idle agent", 1, .session_busy); return}
+		if x == nil {
+			if !closing(r.id) {
+				status := one("select status from sessions where id=?", r.id)["status"]
+				if status == "offline" || status == "failed" {
+					reply(c, Obj{"status" = "offline"})
+					return
+				}
+			}
+			fail(c, "close requires an idle agent", 1, .session_busy)
+			return
+		}
 		if _, idle := x.state.(Idle); !idle {
 			fail(c, "close requires an idle agent", 1, .session_busy)
 			return
