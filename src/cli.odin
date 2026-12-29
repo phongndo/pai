@@ -42,7 +42,8 @@ HELP :: `pai [--json] [--host HOST [--cwd DIR]] COMMAND  ·  sessions in the cur
   install zsh | uninstall zsh      manage the fast path in Zsh startup
   install skill [TARGET ...] [--list | --dry-run]   set up the Pai skill
   uninstall skill [TARGET ...] [--dry-run]         undo setup
-  --schema                         print the JSON response schema
+  --jsonl                         stream local commands, one JSON object per line
+  --schema [commands|jsonl]        schemas for replies, stream commands or stream replies
   --shell zsh                      print the optional shell integration
 Direct drivers support codex, claude and pi. Use ls --harnesses for ACP commands.
 Use --json before the command. For --packet or --from, optionally supply
@@ -51,6 +52,10 @@ Use --json before the command. For --packet or --from, optionally supply
 env :: proc(k: string) -> string {return os.get_env(k, context.allocator)}
 
 machine, passive: bool
+client_error :: proc(msg: string, code := 2, fault := Fault.invalid_request) -> (int, string) {
+	return code, encode(Obj{"schema_version" = i64(1), "error" = problem(fault, msg)})
+}
+
 die :: proc(msg: string, code := 2, fault := Fault.invalid_request) -> ! {
 	if passive {os.exit(0)}
 	if machine {fmt.println(encode(Obj{"schema_version" = i64(1), "error" = problem(fault, msg)}))} else {fmt.eprintln("pai:", msg)}
@@ -153,8 +158,7 @@ parse :: proc(
 			case "--prompt":
 				if r.message != "" {return {}, "duplicate --prompt", false}
 				r.message = take(&a) or_return
-				if r.message == "-" {
-					if stream {return {}, "stdin is reserved for JSONL", false}
+				if r.message == "-" && !stream {
 					r.message = read_bounded(0, 65536) or_else ""
 				}
 				if !valid_message(
@@ -405,12 +409,15 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 		if "harnesses" in data {
 			for item in arr(data["harnesses"]) {
 				h := obj(item)
+				hint := ""
+				if successor := str(h["successor"]);
+				   successor != "" {hint = cat("  (legacy, use ", successor, ")")}
 				fmt.sbprintln(
 					&out,
 					str(h["name"]),
 					"found" if (h["installed"].(bool) or_else false) else "missing",
 					str(h["driver"]),
-					encode(h["argv"]),
+					cat(encode(h["argv"]), hint),
 				)
 			}
 			return strings.to_string(out)
@@ -455,29 +462,38 @@ render :: proc(cmd: string, data: Obj, code: int) -> string {
 
 // Resolve launch commands and collect the environment only on the
 // machine that will actually run the harness.
-execute_here :: proc(request: Request) {
+invoke :: proc(request: Request) -> (int, string) {
 	r := request
 	if r.cmd == "new" {
 		if r.harness != "" {
-			r.args, r.driver = launch_args(r.harness, r.args, r.driver)
+			why: string
+			fault: Fault
+			r.args, r.driver, why, fault = launch_args(r.harness, r.args, r.driver)
+			if why != "" {return client_error(why, 2, fault)}
 			r.harness = ""
 		}
 		if r.driver != "acp" &&
 		   (strings.has_prefix(r.model, "-") || strings.has_prefix(r.effort, "-")) {
-			die("invalid native model or effort")
+			return client_error("invalid native model or effort")
 		}
-		if len(r.args) == 0 {die("missing launch command")}
-		r.args[0] = resolve(r.args[0], r.cwd)
+		if len(r.args) == 0 {return client_error("missing launch command")}
+		path := resolve(r.args[0], r.cwd)
+		if path ==
+		   "" {return client_error(cat("executable not found or not executable: ", r.args[0]), 2, .executable_not_found)}
+		r.args[0] = path
 	}
 	if r.cmd == "new" || r.mode == "--resume" || r.mode == "--wake" {
 		r.environment = os.environ(context.allocator) or_else nil
-		if r.environment == nil {die("unable to read process environment")}
+		if r.environment == nil {return client_error("unable to read process environment")}
 	}
 	if r.cmd == "ls" && r.mode != "" && r.mode != "--health" {
-		list_harnesses(r.mode == "--installed")
-		return
+		return list_harnesses(r.mode == "--installed")
 	}
-	code, payload := call_daemon(r)
+	return call_daemon(r)
+}
+
+execute_here :: proc(r: Request) {
+	code, payload := invoke(r)
 	if machine {fmt.println(payload); os.exit(code)}
 	print_reply(render_command(r), obj(decode(payload)), code)
 }
@@ -537,6 +553,17 @@ cli :: proc(argv: []string) {
 	}
 	if len(args) == 1 &&
 	   args[0] == "--schema" {fmt.print(#load("response.schema.json", string)); return}
+	if len(args) == 2 && args[0] == "--schema" {
+		switch args[1] {
+		case "commands":
+			fmt.println(encode(command_schema()))
+		case "jsonl":
+			fmt.println(encode(stream_schema()))
+		case:
+			die("use --schema, --schema commands or --schema jsonl")
+		}
+		return
+	}
 	if args[0] == "--version" {
 		fmt.println(VERSION_JSON)
 		return
@@ -554,6 +581,11 @@ cli :: proc(argv: []string) {
 	if args[0] == "install" || args[0] == "uninstall" {skill_cli(args); return}
 	cwd := os.getwd(context.allocator) or_else ""
 	if cwd == "" {die("working directory unavailable")}
+	if len(args) == 1 && args[0] == "--jsonl" {
+		machine = true
+		stream_commands(cwd, env("PAI_SESSION"))
+		return
+	}
 	r: Request
 	if args[0] == "hook" {r = hook_request(args[1:], cwd, env("PAI_SESSION"))} else {
 		why: string; ok: bool

@@ -69,6 +69,8 @@ hook_request :: proc(a: []string, cwd, sender: string) -> Request {
 			   "/",
 		   ) {die("use hook add EVENT ./PROGRAM [--timeout S], hook ls or hook remove ID")}
 	r.mode = "add"; r.filter = a[1]; r.option = resolve(a[2], cwd); r.timeout = 10
+	if r.option ==
+	   "" {die(cat("executable not found or not executable: ", a[2]), 2, .executable_not_found)}
 	if len(a) == 5 {
 		if a[3] != "--timeout" || !valid_turn(a[4]) {die("expected --timeout 1..300")}
 		r.timeout = num(a[4])

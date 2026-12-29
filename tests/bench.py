@@ -1,4 +1,4 @@
-"""Benchmark a local executable. Options: --scale, --shell, --memory, --unicode, --varied, --pressure, --pages, --history, --native."""
+"""Benchmark a local executable. Options: --jsonl, --scale, --shell, --memory, --unicode, --varied, --pressure, --pages, --history, --native."""
 import json
 import os
 from pathlib import Path
@@ -65,6 +65,40 @@ def cpu_seconds():
     # ps reports cumulative CPU time as [hh:]mm:ss[.ss] on a fresh daemon.
     elapsed = subprocess.check_output(["ps", "-o", "time=", "-p", str(pid)], text=True)
     return sum(float(t) * 60**i for i, t in enumerate(reversed(elapsed.split(":"))))
+
+
+def stream_bench():
+    workers = [agent] + [cli("new", "--", sys.executable, peer)["id"] for _ in range(7)]
+    with subprocess.Popen([exe, "--jsonl"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+        def exchange(request):
+            p.stdin.write(json.dumps(request).encode() + b"\n")
+            p.stdin.flush()
+            out = json.loads(p.stdout.readline())
+            assert out["exit_code"] == 0
+            return out["response"]
+
+        def stream(cmd, target, message=""):
+            if cmd == "send":
+                return exchange(dict(cmd=cmd, id=target, message=message))
+            return exchange(dict(cmd=cmd, refs=[target], result=True))
+
+        def batch(run):
+            refs = [run("send", worker, "ping")["ref"] for worker in workers]
+            for ref in refs:
+                assert run("wait", ref)["result"] == "echo ping"
+
+        def separate(cmd, target, message=""):
+            return cli(cmd, target, message if cmd == "send" else "--result")
+
+        exchange(dict(cmd="ls"))
+        measure("CLI ls, 8 workers", lambda: cli("ls"))
+        measure("JSONL ls, 8 workers", lambda: exchange(dict(cmd="ls")))
+        measure("CLI 8 send + wait --result", lambda: batch(separate), 25)
+        measure("JSONL 8 send + wait --result", lambda: batch(stream), 25)
+        p.stdin.close()
+        assert p.wait(timeout=5) == 0
+    for worker in workers:
+        cli("stop", worker, "--close")
 
 
 def shell_startup(ref):
@@ -346,6 +380,9 @@ with tempfile.TemporaryDirectory() as tmp:
         measure("Socket ls", lambda: rpc(cmd="ls"))
         print("Idle daemon RSS", rss(), "KiB")
         agent = cli("new", "--", sys.executable, peer)["id"]
+        if "--jsonl" in sys.argv[2:]:
+            stream_bench()
+            sys.exit(0)
         if "--pages" in sys.argv[2:]:
             pages()
             sys.exit(0)

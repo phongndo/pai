@@ -1790,6 +1790,83 @@ def wait_graph():
     print("closed wait-any cycles, queued dependencies, independent exits and stale callers passed")
 
 
+def automation():
+    commands, replies = [json.loads(subprocess.check_output([pai, "--schema", name]))
+                         for name in ("commands", "jsonl")]
+    if validator:
+        for schema_doc in (commands, replies):
+            Draft202012Validator.check_schema(schema_doc)
+        requests = Draft202012Validator(commands)
+        responses = Draft202012Validator(replies)
+        for bad in (dict(cmd="hook"), dict(cmd="read", id="x", limit=21),
+                    dict(cmd="send", id="x"), dict(cmd="send", id="x", message="x", compact=True),
+                    dict(cmd="ls", sender="x"), dict(cmd="read", project=True)):
+            assert not requests.is_valid(bad), bad
+    def batch(rows, *, sender="", tail=b""):
+        wire = bytearray()
+        for row, code in rows:
+            if validator and isinstance(row, dict) and code != 2:
+                requests.validate(row)
+            wire.extend((row if isinstance(row, bytes) else json.dumps(row).encode()) + b"\n")
+        proc = subprocess.run([pai, "--jsonl"], cwd=project, env={**env,"PAI_SESSION":sender},
+                              input=wire+tail, capture_output=True, timeout=12)
+        assert proc.returncode == 0, (proc.returncode, proc.stderr[:300])
+        out = [json.loads(line) for line in proc.stdout.split(b"\n")[:-1]]
+        if tail:
+            assert out.pop()["exit_code"] == 2
+        assert len(out) == len(rows)
+        for record, (row, code) in zip(out, rows):
+            if validator:
+                responses.validate(record)
+                validator.validate(record["response"])
+            assert record["exit_code"] == code, (str(row)[:150], str(record)[:300])
+            if isinstance(row, dict) and isinstance(row.get("tag",""),str):
+                assert row.get("tag","") == record["tag"]
+        return [item["response"] for item in out]
+    launch = [sys.executable, agent]
+    create = dict(cmd="new", argv=launch, name="one", prompt="hold", key="job", tag="held")
+    issue, held, other, receipt = batch([
+        (dict(cmd="new", harness="not-a-recipe", tag="missing"), 2), (create, 0),
+        (dict(cmd="new", argv=launch, name="two", prompt="ready"), 0), (create, 0)])
+    assert issue["error"]["code"] == "harness_not_found" and held["ref"] == receipt["ref"]
+    sid = held["id"]
+    message = "--resume\n你好 $(false)"
+    send_one = dict(cmd="send", id="@one", key="k1", message=message, tag='quoted"\n')
+    rows = [(send_one, 0), (dict(cmd="send", id="@two", message="-", tag="two"), 0),
+            (dict(cmd="wait", refs=[held["ref"],other["ref"]], result=True, timeout=2), 0),
+            (dict(cmd="read", id="@one", progress=True), 0), (dict(cmd="stop", id=held["ref"]), 0),
+            (dict(cmd="wait", refs=[held["ref"]], timeout=2), 5), (send_one,0)]
+    first, second, winner, active, _, _, duplicate = batch(rows)
+    assert winner["result"] == "echo ready" and active["ref"] == held["ref"]
+    assert duplicate["ref"] == first["ref"]
+    refs = [first["ref"],second["ref"]]
+    results = batch([(dict(cmd="wait", refs=[ref], result=True, timeout=2, tag=ref),0) for ref in refs])
+    assert [r["result"] for r in results] == ["echo "+message, "echo -"]
+    # Bad rows cannot change the next command's authority, workspace or arguments.
+    invalid = [b"{", b'{"cmd":"ls"}{}', b'{"cmd":"ls","cmd":"ls"}', b'\xff', b"x"*262145,
+               dict(cmd="ls", cwd="/"), dict(cmd="ls", sender=sid), dict(cmd="ls", tag=1),
+               dict(cmd="send", id=sid, message="x\0x"), dict(cmd="send", id="mini/"+sid, message="x"),
+               dict(cmd="wait", refs=["--project"]), dict(cmd="read", id="@one", events=True, limit=51),
+               dict(cmd="new", harness="--", argv=launch), dict(cmd="new", argv=["./missing"]),
+               dict(cmd="hook"), dict(cmd="install"), dict(cmd="send", id=sid, message="x", compact=True)]
+    end = batch([(row,2) for row in invalid] + [
+        (dict(cmd="read", id="absent"),3), (dict(cmd="read", project=True, grep="你好"),0),
+        (dict(cmd="read", id="@two", events=True, limit=1),0), (dict(cmd="ls", installed=True),0)],
+        tail=json.dumps(dict(cmd="send", id=sid, message="truncated")).encode())
+    assert end[-3]["matches"][0]["ref"] == first["ref"] and len(end[-2]["events"]) == 1
+    assert read(sid)["ref"] == first["ref"]
+    child = batch([(dict(cmd="new",argv=launch,prompt="child"),0)],sender=sid)[0]
+    assert child["parent"] == sid
+    wait(child["ref"])
+    batch([(dict(cmd="ls"),3)], sender="outside")
+    # Repeated lines must not retain file descriptors or lose framing.
+    batch([(dict(cmd="read", id="@two", progress=True, tag=str(i)),0) for i in range(300)])
+    p = subprocess.run([pai, "--jsonl"], cwd=project, env={**env,"PAI_HOOK":"1"},
+                       input=b'{"cmd":"ls"}\n', capture_output=True, timeout=5)
+    assert p.returncode == 1
+    print("typed command schemas, ordered JSONL dispatch, collection, framing and identity passed")
+
+
 def inspection():
     program = ("--", sys.executable, agent)
     args = ("new", "--name", "review", "--key", "first", "--prompt", "-")
@@ -1934,6 +2011,10 @@ with tempfile.TemporaryDirectory() as tmp:
         state = root / "wait-graph"
         env["PAI_HOME"] = str(state)
         wait_graph()
+        kill()
+        state = root / "automation"
+        env["PAI_HOME"] = str(state)
+        automation()
         kill()
         state = root / "inspection"
         env["PAI_HOME"] = str(state)

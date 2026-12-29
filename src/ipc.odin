@@ -221,12 +221,12 @@ start :: proc() -> p.FD {
 		p.execve(argv[0], raw_data(argv[:]), raw_data(empty[:]))
 		p._exit(1)
 	}
-	if pid < 0 {die("cannot start daemon", 1, .transport_error)}
+	if pid < 0 {return -1}
 	for i in 0 ..< 150 {
 		time.sleep(time.Duration(min(i + 1, 20)) * time.Millisecond)
 		if fd := connect(); fd >= 0 {return fd}
 	}
-	die("daemon startup failed, check state directory and permissions", 1, .transport_error)
+	return -1
 }
 
 call_daemon :: proc(r: Request) -> (int, string) {
@@ -236,25 +236,29 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	st: p.stat_t
 	if p.lstat(dir, &st) != .OK {
 		p.mkdir(dir, p.S_IRWXU)
-		if p.lstat(dir, &st) != .OK {die("state directory unavailable")}
+		if p.lstat(dir, &st) != .OK {return client_error("state directory unavailable")}
 	}
 	if !p.S_ISDIR(st.st_mode) ||
 	   st.st_uid != p.getuid() ||
 	   st.st_mode & (p.S_IRWXG + p.S_IRWXO) != {} ||
 	   p.chdir(dir) != .OK {
-		die("expected private state directory (0700) owned by current user")
+		return client_error("expected private state directory (0700) owned by current user")
 	}
 	lost := Fault.delivery_uncertain
 	if r.cmd == "read" || r.cmd == "ls" || r.cmd == "wait" {lost = .transport_error}
 	request := r
 	request.cmd = cat(EXTENDED_WIRE if extended(r) else WIRE, r.cmd)
 	wire := cat(encode(request), "\n")
-	if len(wire) > MAX_FRAME {die("request too large")}
+	if len(wire) > MAX_FRAME {return client_error("request too large")}
 	fd := start()
+	if fd <
+	   0 {return client_error("daemon startup failed, check state directory and permissions", 1, .transport_error)}
+	defer p.close(fd)
 	for len(wire) > 0 {
 		n := p.write(fd, raw_data(wire), c.size_t(len(wire)))
 		if n < 0 && p.errno() == .EINTR {continue}
-		if n <= 0 {die("IPC write failed, verify with ls and read before retrying", 1, lost)}
+		if n <=
+		   0 {return client_error("IPC write failed, verify with ls and read before retrying", 1, lost)}
 		wire = wire[n:]
 	}
 	out: [dynamic]byte
@@ -268,11 +272,15 @@ call_daemon :: proc(r: Request) -> (int, string) {
 	}
 	if len(out) < 3 ||
 	   out[len(out) - 1] !=
-		   '\n' {die("daemon disconnected, verify with ls and read before retrying", 1, lost)}
+		   '\n' {return client_error("daemon disconnected, verify with ls and read before retrying", 1, lost)}
 	code := int(out[0] - '0')
 	payload := string(out[1:len(out) - 1])
 	if code != 0 && (obj(decode(payload))["schema_version"].(i64) or_else 0) != 1 {
-		die("older Pai daemon, finish its work and restart it", 1, .daemon_incompatible)
+		return client_error(
+			"older Pai daemon, finish its work and restart it",
+			1,
+			.daemon_incompatible,
+		)
 	}
 	return code, payload
 }

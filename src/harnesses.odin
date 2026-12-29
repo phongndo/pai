@@ -1,6 +1,5 @@
 package pai
 
-import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -101,7 +100,7 @@ executable :: proc(name: string, dirs: []string) -> string {
 	return ""
 }
 
-catalog :: proc() -> (entries: [dynamic]Harness) {
+catalog :: proc() -> (entries: [dynamic]Harness, why: string) {
 	for row in presets {
 		names := strings.split(row[0], " ")
 		args := strings.split(row[1], " ")
@@ -120,7 +119,7 @@ catalog :: proc() -> (entries: [dynamic]Harness) {
 	st: p.stat_t
 	if p.lstat(cs(path), &st) != .OK {
 		if p.errno() == .ENOENT {return}
-		die("cannot access harnesses.json")
+		return nil, "cannot access harnesses.json"
 	}
 	if !p.S_ISREG(st.st_mode) ||
 	   st.st_uid != p.getuid() ||
@@ -130,36 +129,41 @@ catalog :: proc() -> (entries: [dynamic]Harness) {
 	   !p.S_ISDIR(st.st_mode) ||
 	   st.st_uid != p.getuid() ||
 	   st.st_mode & (p.S_IRWXG + p.S_IRWXO) != {} {
-		die("expected a private Pai directory and an owner-controlled harnesses.json up to 64 KiB")
+		return nil,
+			"expected a private Pai directory and an owner-controlled harnesses.json up to 64 KiB"
 	}
 	data, err := os.read_entire_file(path, context.allocator)
-	if err != nil {die("cannot read harnesses.json")}
+	if err != nil {return nil, "cannot read harnesses.json"}
 	config, ok := decode(string(data)).(Obj)
-	if !ok {die("harnesses.json must map names to argument arrays")}
+	if !ok {return nil, "harnesses.json must map names to argument arrays"}
 	names: [dynamic]string
 	for name in config {append(&names, name)}
 	slice.sort(names[:])
 	for name in names {
-		if name == "" || strings.has_prefix(name, "-") {die("invalid harness name")}
+		if name == "" || strings.has_prefix(name, "-") {return nil, "invalid harness name"}
 		for c in name {
 			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-				die("use lowercase letters, digits, hyphens and underscores in harness names")
+				return nil,
+					"use lowercase letters, digits, hyphens and underscores in harness names"
 			}
 		}
 		for h in entries {
-			if matches(h, name) {die(cat("reserved harness name ", name))}
+			if matches(h, name) {return nil, cat("reserved harness name ", name)}
 		}
 		args: [dynamic]string
 		for v in arr(config[name]) {
 			arg, valid := v.(string)
 			if !valid ||
-			   strings.contains(arg, "\x00") {die("harness arguments must be strings without NUL")}
+			   strings.contains(
+				   arg,
+				   "\x00",
+			   ) {return nil, "harness arguments must be strings without NUL"}
 			append(&args, arg)
 		}
 		if len(args) == 0 ||
 		   args[0] == "" ||
 		   (strings.contains(args[0], "/") && !strings.has_prefix(args[0], "/")) {
-			die(cat("expected a PATH command or absolute path in harness ", name))
+			return nil, cat("expected a PATH command or absolute path in harness ", name)
 		}
 		append(&entries, Harness{name = name, argv = args[:], custom = true})
 	}
@@ -168,8 +172,7 @@ catalog :: proc() -> (entries: [dynamic]Harness) {
 
 resolve :: proc(name, cwd: string) -> string {
 	path := executable(name, strings.split(env("PATH"), ":"))
-	if path ==
-	   "" {die(cat("executable not found or not executable: ", name), 2, .executable_not_found)}
+	if path == "" {return ""}
 	if strings.has_prefix(path, "/") {return path}
 	return cat(cwd, "/", path)
 }
@@ -205,39 +208,51 @@ describe :: proc(h: Harness, dirs: []string) -> Harness {
 	return item
 }
 
-launch_args :: proc(name: string, extra: []string, choice: string) -> ([]string, string) {
-	for h in catalog() {
+launch_args :: proc(
+	name: string,
+	extra: []string,
+	choice: string,
+) -> (
+	[]string,
+	string,
+	string,
+	Fault,
+) {
+	entries, why := catalog()
+	if why != "" {return nil, "", why, .invalid_request}
+	for h in entries {
 		if matches(h, name) {
 			info := describe(h, strings.split(env("PATH"), ":"))
 			if choice == "native" && (len(info.native_argv) == 0 || name != h.name) {
-				die("no native driver for this name", 2, .driver_unsupported)
+				return nil, "", "no native driver for this name", .driver_unsupported
 			}
 			if choice == "native" || (choice == "" && name == h.name && info.driver != "acp") {
 				if len(extra) >
-				   0 {die("native drivers manage launch flags, use --model or --effort")}
-				return info.native_argv, h.name
+				   0 {return nil, "", "native drivers manage launch flags, use --model or --effort", .invalid_request}
+				return info.native_argv, h.name, "", .none
 			}
 			args := make([]string, len(h.argv) + len(extra))
 			copy(args, h.argv)
 			copy(args[len(h.argv):], extra)
-			return args, "acp"
+			return args, "acp", "", .none
 		}
 	}
-	die(
+	return nil,
+		"",
 		cat(
 			"unknown harness ",
 			name,
 			", see pai ls --harnesses or use pai new -- PROGRAM [ARG ...]",
 		),
-		2,
-		.harness_not_found,
-	)
+		.harness_not_found
 }
 
-list_harnesses :: proc(installed_only: bool) {
+list_harnesses :: proc(installed_only: bool) -> (int, string) {
 	dirs := strings.split(env("PATH"), ":")
 	rows: [dynamic]Harness
-	for h in catalog() {
+	entries, why := catalog()
+	if why != "" {return client_error(why)}
+	for h in entries {
 		item := describe(h, dirs)
 		if !item.installed && installed_only {continue}
 		// A successor may use different accounts and native session IDs.
@@ -248,24 +263,10 @@ list_harnesses :: proc(installed_only: bool) {
 		case "gemini":
 			item.successor = "agy"
 		}
-		if machine {
-			append(&rows, item)
-		} else {
-			hint := ""
-			if item.successor != "" {hint = cat("  (legacy, use ", item.successor, ")")}
-			fmt.printf(
-				"%-14s %-8s %s%s\n",
-				item.name,
-				"found" if item.installed else "missing",
-				cat(item.driver, " ", encode(item.argv)),
-				hint,
-			)
-		}
+		append(&rows, item)
 	}
-	if machine {
-		fmt.println(encode(struct {
-				schema_version: int,
-				harnesses:      [dynamic]Harness,
-			}{1, rows}))
-	}
+	return 0, encode(struct {
+		schema_version: int,
+		harnesses:      [dynamic]Harness,
+	}{1, rows})
 }
