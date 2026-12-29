@@ -63,12 +63,14 @@ edit_member :: proc(doc, key, value: string, index := -1) -> string {
 }
 
 BRIDGE_CMD :: "pai hook ingest "
-bridge_entry :: proc(name, kind: string, flags: int) -> string {
+bridge_entry :: proc(name, kind: string, flags: int, legacy := false) -> string {
 	// Track which empty containers Pai created, so uninstall preserves
 	// even a pre-existing empty settings file, object or event array.
 	command := encode(cat(BRIDGE_CMD, name, " ", kind, " v1-", dec(flags)))
 	if name == "copilot" {return cat(`{"type":"command","timeoutSec":4,"bash":`, command, "}")}
-	entry := cat(`{"type":"command","timeout":4,"command":`, command, "}")
+	// Codex caps SessionEnd at three seconds and warns on every load.
+	timeout := "3" if name == "codex" && kind == "SessionEnd" && !legacy else "4"
+	entry := cat(`{"type":"command","timeout":`, timeout, `,"command":`, command, "}")
 	if name == "agy" {return entry}
 	return cat(`{"hooks":[`, entry, "]}")
 }
@@ -121,12 +123,19 @@ bridge_json :: proc(name, original: string, remove: bool) -> (string, bool) {
 		items, ok := decode(list).(Arr)
 		if !ok {return "", false}
 		match := -1
+		upgrade := false
 		for entry, i in items {
 			if !strings.contains(encode(entry), BRIDGE_CMD) {continue}
 			if match != -1 {return "", false}
 			for j in 0 ..< 8 {
 				if same_entry(decode(bridge_entry(name, kind, j)), entry) {
 					mask = j; match = i; break
+				}
+				// Adopt only the exact old Pai entry, including its ownership
+				// flags. Preserve user-edited commands and other timeouts.
+				if name == "codex" && kind == "SessionEnd" &&
+				   same_entry(decode(bridge_entry(name, kind, j, true)), entry) {
+					mask = j; match = i; upgrade = true; break
 				}
 			}
 			if match < 0 {return "", false}
@@ -137,8 +146,8 @@ bridge_json :: proc(name, original: string, remove: bool) -> (string, bool) {
 			list = edit_member(list, "", "", match)
 			if len(items) == 1 && mask & 4 != 0 {list = ""}
 		} else {
-			if match >= 0 {continue}
-			list = edit_member(list, "", bridge_entry(name, kind, mask), len(items))
+			if match >= 0 && !upgrade {continue}
+			list = edit_member(list, "", bridge_entry(name, kind, mask), match if upgrade else len(items))
 		}
 		changed = true
 		group = edit_member(group, kind, list)

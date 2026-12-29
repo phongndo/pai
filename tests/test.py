@@ -1303,6 +1303,25 @@ def integrations():
         bridges = {r["target"]: Path(r["bridge_path"]) for r in ordered if r["bridge_status"] != "unsupported"}
         assert set(bridges) == {"agy", "claude", "codex", "fx", "grok", "copilot", "pi"}
         before = {name: f.read_bytes() for name, f in bridges.items()}
+        codex = bridges["codex"]
+        hooks = json.loads(before["codex"])["hooks"]
+        assert hooks["SessionEnd"][-1]["hooks"][0]["timeout"] == 3
+        assert hooks["Stop"][-1]["hooks"][0]["timeout"] == 4
+        legacy = before["codex"].replace(b'"timeout":3', b'"timeout":4')
+        codex.write_bytes(legacy)
+        assert call("install", "codex", "--dry-run")["targets"][0]["bridge_status"] == "would_update"
+        assert codex.read_bytes() == legacy
+        call("install", "codex")
+        assert codex.read_bytes() == before["codex"]
+        edited = before["codex"].replace(b'"timeout":3', b'"timeout":2')
+        codex.write_bytes(edited)
+        call("install", "codex", code=1)
+        call("uninstall", "codex", code=1)
+        assert codex.read_bytes() == edited
+        codex.write_bytes(legacy)
+        call("uninstall", "codex")
+        assert not codex.exists()
+        call("install", "codex")
         assert len(json.loads(settings.read_text())["hooks"]["Stop"]) == 2
         call("install", "--all")
         assert all(f.read_bytes() == before[n] for n, f in bridges.items())
