@@ -54,6 +54,16 @@ enter **one** of the following states. `Writing` sends one reply, then the
 connection retires. Reading and writing each have a 10 s deadline. Client
 loss ends the subscription. It cannot withdraw an accepted turn.
 
+For a [streamed reply](src/result.odin), only `Writing` can own a result
+cursor. Pai freezes headers, turn IDs and byte lengths at request time.
+A pending turn with an empty result stays empty in that snapshot. Each
+successful socket write advances the send offset. Only after the queued
+bytes drain can Pai fetch the next window or move to the next row.
+The last queued window releases the dependency on its row. Pruning a
+batch that still backs a cursor returns `session_busy` before any deletion.
+A failed refill closes only that reader without a completion marker.
+The ten-second deadline covers the entire write, including partial writes.
+
 | Client state | Ends when |
 | --- | --- |
 | `Starting` | Setup succeeds or fails under the worker's 60 s setup deadline. |

@@ -684,6 +684,8 @@ slot. These budgets survive restart. Reuse workers for follow-ups.
 To retain the newest 20 settled turns, an operator can close a worker and
 run `pai stop ID --prune 20`. This irreversibly clears older prompt and
 result bodies, failure details and turn events, up to 64 turns per call.
+If a reader still needs a result in the batch, Pai returns `session_busy`
+and deletes nothing. Retry after the reader finishes or disconnects.
 Repeat while `more` is true. Queued and uncertain work, session events,
 IDs, outcomes and retry receipts survive. Keyed turns retain a prompt digest
 for conflict detection. A pruned body has `pruned=true` and `wait --result`

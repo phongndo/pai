@@ -56,14 +56,23 @@ used by each driver.
 
 The loop uses nonblocking sockets, independent pipes for adapter input and output,
 bounded accept batches, reusable poll storage and cached statements with their
-bindings cleared after each query. Each poll
-batch uses temporary memory. Long-lived data owns its buffers. An event can
+bindings cleared after each query. The daemon resets scratch storage after
+each peer dispatch. Dirty session IDs belong to the poll batch. Long-lived
+data owns its buffers. An event can
 wake [waiters](../src/mailbox.odin) for its session without querying unrelated
 mailboxes. Polling still scans connected descriptors. Worker and queue limits bound admission.
 Memory, available file descriptors and storage also limit concurrency. SQLite commits share one writer.
 Adjacent ACP, Codex, Claude and Pi tool notifications from the same 16 KiB read
 share a transaction. Codex plan and token reports can join it. A response,
 permission request or malformed frame ends the batch before the state transition.
+
+[Large results](../src/result.odin) use a 28 KiB input window per dispatch
+and a reusable output buffer per reader. A single lookahead byte keeps
+multibyte text intact. Headers include the requested prompt and may take
+additional space. The 512 KiB SQLite cache setting is a target. The daemon
+opens and closes each read-only blob within one dispatch, so a slow client
+cannot pin a database transaction. Packets read at most 1,025 prompt bytes
+and 4,097 result bytes before clipping.
 
 ## Development and validation
 
@@ -77,6 +86,8 @@ nix build
 nix flake check
 python3 tests/bench.py result/bin/pai --scale
 python3 tests/bench.py result/bin/pai --memory
+python3 tests/bench.py result/bin/pai --pressure
+python3 tests/bench.py result/bin/pai --pages
 python3 tests/bench.py result/bin/pai --history
 python3 tests/bench.py result/bin/pai --native
 python3 tests/observers.py result/bin/pai  # optional installed CLIs, no model prompts

@@ -2,6 +2,65 @@
 
 Historical measurements on the named systems. Reproduce them with the [development instructions](development.md).
 
+### Daemon memory under backpressure
+
+On 2026-12-28, an Apple M4 Max ran `ba9fc979` and `825c7fae` against
+the same fixtures from `6dff5885`. Each value is the median of three
+runs per binary, alternating order with a fresh private state directory
+each time. RSS comes from `ps` for the daemon alone. It includes shared
+pages and excludes clients, harnesses and kernel socket buffers.
+
+`--pressure` stores 128 **distinct** 768 KiB answers and closes the
+worker. Half the readers request an exact turn and half use
+`wait --result`. Each reads just the status byte before pausing. The
+test samples RSS, times unrelated `ls` requests and verifies all 96 MiB
+of decoded answers against the fixture.
+
+| Daemon RSS, KiB | Before | After |
+| --- | ---: | ---: |
+| Fresh daemon | 4,224 | 4,256 |
+| After worker closes, before readers | 14,464 | 6,016 |
+| 16 slow readers | 28,736 | 6,640 |
+| 64 slow readers | 66,368 | 8,192 |
+| 128 slow readers | 116,560 | 10,256 |
+| One second after readers close | 16,224 | 6,160 |
+
+At 128 slow readers, total RSS fell **11.4×**. The increase over the
+pre-reader measurement fell from 102,096 to 4,240 KiB. A cursor holds
+row IDs and frozen headers. The daemon encodes one window at a time,
+reuses it after a successful write and closes the SQLite blob before
+returning to poll. Header sizes, prompt lengths and JSON escaping affect
+the cost per reader. The fresh daemon stayed around 4.1 MiB.
+
+`--pages` makes 16 requests for the latest 20 turns readable in one
+poll batch. Each page includes 20 clipped 64 KiB answers. RSS with the
+readers paused fell from 56,800 to 6,896 KiB. The separate macOS
+`vmmap -summary` peak physical footprint fell from 88.0 to 5.66 MiB
+(**15.6×**). This high-water mark includes temporary query allocations.
+
+| Time or resource | Before | After |
+| --- | ---: | ---: |
+| Socket `ls` p95 with 128 slow readers, ms | 0.068 | 0.081 |
+| Serve and verify the 128 replies, s | 0.423 | 0.516 |
+| Socket send + wait + read, ms | 0.336 | 0.339 |
+| Same with 512 unrelated waits, ms | 0.652 | 0.663 |
+| ACP 4,001 tool events, ms | 22.024 | 22.686 |
+| 800 large reads, wall seconds | 1.28 | 2.13 |
+| 800 large reads, daemon CPU seconds | 0.68 | 1.78 |
+| Released daemon RSS after 800 reads, KiB | 16,320 | 6,064 |
+| Executable bytes | 815,808 | 816,096 |
+
+The smaller page cache and incremental reads cost throughput on hot
+data. In `--memory`, eight fast clients repeatedly fetch the same eight
+answers, totaling 600 MiB. Use `wait` without `--result` when only the
+outcome matters. Use `read ID:TURN --packet` for a bounded handoff.
+
+On native x86-64 Linux, three runs per binary with the same fixtures
+gave medians of 105,300 → 8,780 KiB RSS (**12.0×**) at 128 slow readers
+and 56,632 → 5,316 KiB for 16 history pages. The separate crash test
+recovered 100 queued turns without duplicates in 1.19 s on Linux and
+0.98 s on Apple Silicon.
+
 ### Coordinator replay and native progress
 
 On 2026-12-28, an Apple M4 Max ran the mise-installed 0.6.0 binary and
