@@ -31,7 +31,13 @@ def check(exe, launch, prompt, model, effort, custom=None):
 
         def call(*args):
             p = subprocess.run(
-                [exe, "--json", *args], cwd=project, env=env, text=True, capture_output=True, timeout=75
+                [exe, "--json", *args],
+                cwd=project,
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=75,
             )
             data = json.loads(p.stdout)
             if p.returncode not in (0, 6):

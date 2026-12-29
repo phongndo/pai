@@ -17,18 +17,24 @@ targets = {
     "aarch64-linux": ("aarch64-unknown-linux-gnu", "linux-arm64"),
     "x86_64-linux": ("x86_64-unknown-linux-gnu", "linux-x64"),
 }
-version = re.search(r'VERSION :: "(\d+\.\d+\.\d+)"', Path("src/cli.odin").read_text())[1]
+match = re.search(r'VERSION :: "(\d+\.\d+\.\d+)"', Path("src/cli.odin").read_text())
+if match is None:
+    sys.exit("No release version found in src/cli.odin")
+version = match[1]
 out = Path("dist")
 base = f"https://github.com/phongndo/pai/releases/download/v{version}"
 
 
 def archive(path, files):
-    with path.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
-        with tarfile.open(fileobj=gz, mode="w") as tar:
-            for name, data, mode in files:
-                info = tarfile.TarInfo(name)
-                info.mode, info.size = mode, len(data)
-                tar.addfile(info, io.BytesIO(data))
+    with (
+        path.open("wb") as raw,
+        gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w") as tar,
+    ):
+        for name, data, mode in files:
+            info = tarfile.TarInfo(name)
+            info.mode, info.size = mode, len(data)
+            tar.addfile(info, io.BytesIO(data))
 
 
 def digest(path):
@@ -55,7 +61,7 @@ def package(binary):
 def release():
     # Use only the artifacts from the tested build. Never label one OS as another.
     assets = {system: f"pai-v{version}-{target}.tar.gz" for system, (target, _) in targets.items()}
-    if set(p.name for p in out.iterdir()) != set(assets.values()):
+    if {p.name for p in out.iterdir()} != set(assets.values()):
         sys.exit("expected exactly four release archives for this version")
     systems = {s: {"url": f"{base}/{name}", "sha256": digest(out / name)} for s, name in assets.items()}
     (out / "release.json").write_text(json.dumps({"version": version, "systems": systems}, indent=2) + "\n")
@@ -87,7 +93,11 @@ def release():
         files.append(("package/" + doc, Path(doc).read_bytes(), 0o644))
     for system, name in assets.items():
         with tarfile.open(out / name) as tar:
-            data = tar.extractfile(name[:-7] + "/pai").read()
+            binary = tar.extractfile(name.removesuffix(".tar.gz") + "/pai")
+            if binary is None:
+                sys.exit(f"Expected an executable file in {name}")
+            with binary:
+                data = binary.read()
             files.append(("package/bin/" + targets[system][1], data, 0o755))
     archive(out / "pai.tgz", files)
     checksums()

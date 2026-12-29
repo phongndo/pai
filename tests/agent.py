@@ -271,7 +271,10 @@ for line in sys.stdin:
         if mode == "collision":
             config = {"configOptions": options() + [dict(options()[0], id="engine")]}
         if mode in ("authentication", "quota", "opaque"):
-            err = {"code": -32000 if mode == "authentication" else -32603, "message": "quota login"}
+            err: dict[str, object] = {
+                "code": -32000 if mode == "authentication" else -32603,
+                "message": "quota login",
+            }
             if mode == "quota":
                 err["data"] = {"code": "insufficient_quota"}
             emit(id=rid, error=err)

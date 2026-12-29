@@ -43,6 +43,7 @@ def call(*args, code=0, cwd=None, sender="", stdin=None):
         env={**env, "PAI_SESSION": sender},
         cwd=cwd or project,
         capture_output=True,
+        check=False,
         timeout=12,
         text=True,
         input=stdin,
@@ -482,6 +483,7 @@ pai stop "$sid" --close
         env=shell_env,
         text=True,
         capture_output=True,
+        check=False,
         timeout=20,
     )
     assert result.returncode == 0, (result.returncode, result.stdout[:500], result.stderr[:500])
@@ -519,7 +521,7 @@ pai stop "$sid" --close
                     size = int(f.readline().split()[1])
                     assert f.read(size).endswith(b"send\0abc\0hello")
                     conn.sendall(b'{"ref":"abc:1"}\n')
-            stdout, stderr = client.communicate(timeout=3)
+            stdout, _ = client.communicate(timeout=3)
         assert client.returncode == 1 and json.loads(stdout)["error"]["code"] == "delivery_uncertain"
         listener.setblocking(False)
         try:
@@ -1174,7 +1176,9 @@ def run():
     assert not (project / f"native-{stuck}.saved").exists()
 
     def plain(*args, code=0):
-        p = subprocess.run([pai, *args], cwd=project, env=env, text=True, capture_output=True, timeout=10)
+        p = subprocess.run(
+            [pai, *args], cwd=project, env=env, text=True, capture_output=True, check=False, timeout=10
+        )
         assert p.returncode == code, (args, p.stderr)
         return (p.stderr if code else p.stdout).strip()
 
@@ -1514,6 +1518,7 @@ def large_observations():
             env=env,
             input=body,
             capture_output=True,
+            check=False,
             timeout=6,
         )
         assert not response.returncode and not response.stdout and not response.stderr
@@ -1549,6 +1554,7 @@ def agy_observations(config):
             input=json.dumps(body),
             text=True,
             capture_output=True,
+            check=False,
             timeout=6,
         )
         assert not r.returncode and not r.stdout and not r.stderr
@@ -1581,6 +1587,7 @@ def zsh_install():
     path = root / "zsh tools"
     path.mkdir()
     zsh = which("zsh")
+    assert zsh is not None, "Zsh must be on PATH for the integration tests"
     (path / "zsh").symlink_to(zsh)
     (path / "pai").symlink_to(pai)
     previous = env.copy()
@@ -1610,6 +1617,7 @@ def zsh_install():
             env={**env, "TEST_BIN": str(path)},
             timeout=5,
             capture_output=True,
+            check=False,
         )
         assert shell.returncode == 0, (shell.stderr, shell.stdout[:200])
         assert json.loads(shell.stdout)["schema_version"] == 1
@@ -1751,6 +1759,7 @@ def integrations():
                     input=json.dumps(body),
                     text=True,
                     capture_output=True,
+                    check=False,
                     timeout=6,
                 )
                 assert r.returncode == 0 and not r.stdout and not r.stderr
@@ -1971,6 +1980,7 @@ def launch_pressure():
             cwd=project,
             env={**env, "PAI_SESSION": ""},
             capture_output=True,
+            check=False,
             timeout=5,
         )
         receipt = json.loads(p.stdout)
@@ -2038,6 +2048,7 @@ def automation():
             env={**env, "PAI_SESSION": sender},
             input=wire + tail,
             capture_output=True,
+            check=False,
             timeout=12,
         )
         assert proc.returncode == 0, (proc.returncode, proc.stderr[:300])
@@ -2163,17 +2174,20 @@ def automation():
         env={**env, "PAI_HOOK": "1"},
         input=b'{"cmd":"ls"}\n',
         capture_output=True,
+        check=False,
         timeout=5,
     )
     assert p.returncode == 1
     with subprocess.Popen(
         [pai, "--jsonl"], cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as pr:
+        stdin, stdout = pr.stdin, pr.stdout
+        assert stdin is not None and stdout is not None
 
         def live():
-            pr.stdin.write(b'{"cmd":"ls"}\n')
-            pr.stdin.flush()
-            return json.loads(pr.stdout.readline())
+            stdin.write(b'{"cmd":"ls"}\n')
+            stdin.flush()
+            return json.loads(stdout.readline())
 
         assert live()["exit_code"] == 0
         # An auto-started daemon must be reaped even while the stream stays open.
@@ -2196,7 +2210,7 @@ def automation():
         finally:
             project.rmdir()
             moved.rename(project)
-            pr.stdin.close()
+            stdin.close()
         assert pr.wait(timeout=5) == 0
     print("typed command schemas, ordered JSONL dispatch, collection, framing and identity passed")
 

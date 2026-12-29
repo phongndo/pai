@@ -18,7 +18,9 @@ if not 1 <= count <= 100:
 
 
 def call(*args, code=0):
-    p = subprocess.run([pai, "--json", *args], cwd=root, env=env, capture_output=True, text=True, timeout=30)
+    p = subprocess.run(
+        [pai, "--json", *args], cwd=root, env=env, capture_output=True, check=False, text=True, timeout=30
+    )
     assert p.returncode == code, (args, p.returncode, p.stdout[:200], p.stderr[:200])
     return json.loads(p.stdout)
 

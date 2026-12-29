@@ -92,27 +92,31 @@ def search_bench():
     db.close()
     print(f"5,000 synthetic mailboxes, 150,000 turns, database {pages * size / 1048576:.1f} MiB")
     with subprocess.Popen([exe, "--jsonl"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+        stdin, stdout = p.stdin, p.stdout
+        assert stdin is not None and stdout is not None
 
         def page():
-            p.stdin.write(b'{"cmd":"read","project":true,"grep":"no-such-text"}\n')
-            p.stdin.flush()
-            reply = json.loads(p.stdout.readline())["response"]
+            stdin.write(b'{"cmd":"read","project":true,"grep":"no-such-text"}\n')
+            stdin.flush()
+            reply = json.loads(stdout.readline())["response"]
             assert reply["scanned"] == 64 and reply["truncated"] and not reply["matches"]
 
         page()
         measure("JSONL project search, 64 turns", page, 20)
-        p.stdin.close()
+        stdin.close()
         assert p.wait(timeout=5) == 0
 
 
 def stream_bench():
     workers = [agent] + [cli("new", "--", sys.executable, peer)["id"] for _ in range(7)]
     with subprocess.Popen([exe, "--jsonl"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+        stdin, stdout = p.stdin, p.stdout
+        assert stdin is not None and stdout is not None
 
         def exchange(request):
-            p.stdin.write(json.dumps(request).encode() + b"\n")
-            p.stdin.flush()
-            out = json.loads(p.stdout.readline())
+            stdin.write(json.dumps(request).encode() + b"\n")
+            stdin.flush()
+            out = json.loads(stdout.readline())
             assert out["exit_code"] == 0
             return out["response"]
 
@@ -134,7 +138,7 @@ def stream_bench():
         measure("JSONL ls, 8 workers", lambda: exchange({"cmd": "ls"}))
         measure("CLI 8 send + wait --result", lambda: batch(separate), 25)
         measure("JSONL 8 send + wait --result", lambda: batch(stream), 25)
-        p.stdin.close()
+        stdin.close()
         assert p.wait(timeout=5) == 0
     for worker in workers:
         cli("stop", worker, "--close")
@@ -331,7 +335,9 @@ def pages():
         assert sock.recv(1) == b"0"
     print(f"RSS with 16 history pages {rss()} KiB")
     if sys.platform == "darwin" and which("vmmap"):
-        report = subprocess.run(["vmmap", "-summary", str(pid)], capture_output=True, text=True, timeout=5)
+        report = subprocess.run(
+            ["vmmap", "-summary", str(pid)], capture_output=True, check=False, text=True, timeout=5
+        )
         for line in report.stdout.splitlines():
             if line.startswith("Physical footprint"):
                 print(line)

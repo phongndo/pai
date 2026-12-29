@@ -67,6 +67,7 @@ def check(name):
                 env=env,
                 start_new_session=True,
             )
+            assert proc.stdin is not None
             for msg in messages:
                 proc.stdin.write(json.dumps(msg).encode() + b"\n")
                 proc.stdin.flush()
@@ -84,6 +85,7 @@ def check(name):
                 cwd=project,
                 env=env,
                 capture_output=True,
+                check=False,
                 timeout=10,
             )
             if status.returncode != 0:
@@ -94,7 +96,8 @@ def check(name):
             return "start_observed"
         finally:
             if proc:
-                proc.stdin.close()
+                if proc.stdin is not None:
+                    proc.stdin.close()
                 try:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:

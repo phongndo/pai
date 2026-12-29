@@ -282,15 +282,16 @@ def claude():
 
 def pi():
     assert argv[:2] == ["--mode", "rpc"] and arg("--session", sid) == sid
+
+    def reply(request, **data):
+        out(type="response", command=request["type"], id=request["id"], success=True, data=data)
+
     while True:
         m = receive()
         op = m["type"]
-
-        def reply(**data):
-            out(type="response", command=op, id=m["id"], success=True, data=data)
-
         if op == "get_state":
             reply(
+                m,
                 sessionId=sid,
                 sessionFile="file",
                 isCompacting=False,
@@ -300,20 +301,20 @@ def pi():
                 thinkingLevel="high",
             )
         elif op == "get_commands":
-            reply(commands=[{"name": "audit", "sourceInfo": {"path": "PRIVATE"}}])
+            reply(m, commands=[{"name": "audit", "sourceInfo": {"path": "PRIVATE"}}])
         elif op == "get_available_models":
-            reply(models=[{"provider": "local", "id": "first", "headers": {"raw": "PRIVATE"}}])
+            reply(m, models=[{"provider": "local", "id": "first", "headers": {"raw": "PRIVATE"}}])
         elif op == "get_session_stats":
-            reply(contextUsage={"tokens": 72, "contextWindow": 4000}, secret="PRIVATE")
+            reply(m, contextUsage={"tokens": 72, "contextWindow": 4000}, secret="PRIVATE")
         elif op == "compact":
-            reply(summary="PRIVATE", tokensBefore=100)
+            reply(m, summary="PRIVATE", tokensBefore=100)
         elif op == "abort":
-            reply()
+            reply(m)
             out(type="agent_settled", aborted=True)
         elif op == "prompt":
             text = m["message"]
             if text != "early":
-                reply(disposition="started")
+                reply(m, disposition="started")
             tools(text)
             if text == "crash":
                 sys.exit()
@@ -356,7 +357,7 @@ def pi():
             )
             out(type="agent_settled", aborted=False)
             if text == "early":
-                reply(disposition="started")
+                reply(m, disposition="started")
         else:
             raise AssertionError(m)
 
