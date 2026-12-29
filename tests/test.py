@@ -1120,7 +1120,8 @@ def result_streams():
     assert read(good)["result"] == expected
     packet = call("read", good, "--packet")
     assert packet["truncated"] and packet["result"] == expected.encode()[:4096].decode("utf-8", "ignore") + "…"
-    assert read(sid)["result"] == expected.encode()[:65536].decode("utf-8", "ignore") + "…"
+    clipped = expected.encode()[:65536].decode("utf-8", "ignore") + "…"
+    assert read(sid)["result"] == clipped
     assert call("wait", failed, "--result", code=5)["result"] == expected
     call("stop", sid, "--close")
     with stream("--json", "read", good) as pending:
@@ -1146,7 +1147,34 @@ def result_streams():
     assert call("read", good, cwd=root, code=3)["error"]["code"] == "session_not_found"
     assert call("stop", sid, "--prune", "0")["count"] == 2
     assert call("wait", good, "--result", code=3)["error"]["code"] == "history_pruned"
-    print("streamed UTF-8 results, partial writes, client loss and atomic prune passed")
+    # A page can mix short, empty and clipped results. A new turn must
+    # not replace an older snapshot or reorder the remaining rows.
+    sid = new()
+    refs = [send(sid, f"large:{i}") for i in range(7)]
+    active = send(sid, "hold")
+    wait(refs[-1])
+    small = send(sid, "next")
+    with stream("--json", "read", sid, "--limit", "20") as page:
+        assert page.recv(1) == b"{"
+        call("stop", active)
+        wait(small)
+        call("stop", sid, "--close")
+        assert call("stop", sid, "--prune", "8", code=1)["error"]["code"] == "session_busy"
+        body = b"{" + finish(page)
+        assert body.endswith(b"\n\x000o")
+        snapshot = json.loads(body[:-3])["turns"]
+        assert [t["ref"] for t in snapshot] == [small, active, *reversed(refs)]
+        assert [t["status"] for t in snapshot[:2]] == ["queued", "running"]
+        assert all(t["result"] == "" for t in snapshot[:2])
+    rows = call("read", sid, "--limit", "20")["turns"]
+    assert rows[0]["result"] == "echo next" and rows[2:] == snapshot[2:]
+    for i, row in enumerate(reversed(rows[2:])):
+        assert row["result"] == f"large:{i}/0".ljust(65536, "x") + "…"
+    with stream("read", sid, "--limit", "20") as plain:
+        rendered = "".join(f"{t['ref']} {t['status']} {t['reason']}\n{t['result']}\n" for t in rows)
+        assert finish(plain) == rendered.encode() + b"\x000o"
+    assert call("stop", sid, "--prune", "8")["count"] == 1
+    print("streamed UTF-8 results, page snapshots, partial writes, client loss and atomic prune passed")
 
 
 def resources():

@@ -98,15 +98,15 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 		rows: [dynamic]Row
 		if r.turn != "" {
 			rows = query(
-				`select id||':'||turn ref,sender,status,reason,failure,pruned,kind,prompt
+				`select turn,id||':'||turn ref,sender,status,reason,failure,pruned,kind,prompt
 				from turns where id=? and turn=?`,
 				r.id,
 				r.turn,
 			)
 		} else {
 			rows = query(
-				`select id||':'||turn ref,sender,status,reason,failure,pruned,kind,
-				substr(cast(prompt as blob),1,12289) prompt,substr(cast(result as blob),1,65537) result
+				`select turn,id||':'||turn ref,sender,status,reason,failure,pruned,kind,
+				substr(cast(prompt as blob),1,12289) prompt
 				from turns where id=? order by turn desc limit ?`,
 				r.id,
 				dec(r.limit),
@@ -116,30 +116,7 @@ read_session :: proc(c: ^Client, r: Request, s: Row) {
 			fail(c, "unknown turn", 3, .turn_not_found)
 			return
 		}
-		turns := make(Arr, 0, len(rows))
-		for &t in rows {
-			short_prompt := r.turn == "" && len(t["prompt"]) > 12288
-			short_result := r.turn == "" && len(t["result"]) > 65536
-			if r.turn == "" {
-				t["prompt"] = clip(t["prompt"], 12288)
-				t["result"] = clip(t["result"], 65536)
-			}
-			item := public_row(t)
-			item["pruned"] = t["pruned"] != ""
-			item["truncated"] = short_prompt || short_result
-			item["prompt_truncated"] = short_prompt
-			item["result_truncated"] = short_result
-			append(&turns, item)
-		}
-		o := public_row(s)
-		delete_key(&o, "commands")
-		delete_key(&o, "protocol")
-		o["turns"] = turns
-		if r.turn == "" {
-			reply(c, o)
-		} else {
-			reply_result(c, o, num(r.turn), 0, obj(turns[0]))
-		}
+		reply_turns(c, s, rows[:], r.turn == "")
 	}
 }
 

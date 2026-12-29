@@ -2,21 +2,31 @@
 package pai
 
 import "core:encoding/json"
+import "core:slice"
 import "core:strings"
 
-// The rowid was resolved inside the caller's workspace. Only a committed
-// result can span writes. It is immutable until explicit prune.
+// The workspace-scoped query resolves globally unique turn rowids.
+// A part owns just the encoded header and a range in an immutable body.
+// A queued or running turn has an empty snapshot even if it finishes later.
+Result_Part :: struct {
+	turn, size: int,
+	clipped:    bool,
+	header:     string,
+}
+
 Result_Cursor :: struct {
-	turn, offset, size: int,
-	wire:               enum {
-		Turn,
+	remaining: []Result_Part,
+	offset:    int,
+	wire:      enum {
+		Turns,
 		Wait,
 		Text,
 	},
-	code:               byte,
+	code:      byte,
 }
 
 // Leave room for ordinary metadata in a 32 KiB output buffer.
+HISTORY_BYTES :: 65536
 RESULT_CHUNK :: 28 * 1024
 Result_Block :: [RESULT_CHUNK + 1]byte
 
@@ -28,7 +38,10 @@ streaming_any :: proc(rows: []Row) -> bool {
 		w := reader.state.(Writing) or_continue
 		cursor := w.pending.(Result_Cursor) or_continue
 		for row in rows {
-			if num(row["turn"]) == cursor.turn {return true}
+			turn := num(row["turn"])
+			for part in cursor.remaining {
+				if part.size > 0 && part.turn == turn {return true}
+			}
 		}
 	}
 	return false
@@ -44,55 +57,123 @@ open_object :: proc(out: ^strings.Builder, fields: Obj, tail: string) {
 	strings.write_string(out, tail)
 }
 
-// Short results use the ordinary serializer. Longer replies snapshot
-// metadata once and put the streamed string last in its enclosing object.
-reply_result :: proc(c: ^Client, data: Obj, turn: int, code: int, item: Obj = nil) {
+// Inspect an entire page in one shared block. Once full, additional
+// windows only measure their rows. Small pages use the normal serializer.
+reply_turns :: proc(c: ^Client, session_row: Row, rows: []Row, recent: bool) {
+	buf: Result_Block = ---
+	parts := make([]Result_Part, len(rows))
+	items := make(Arr, 0, len(rows))
+	used := 0
+	for &t, i in rows {
+		turn := num(t["turn"])
+		delete_key(&t, "turn")
+		text, size, ok := result_window(turn, 0, buf[used:])
+		if !ok {fail(c, "cannot read stored result", 1, .transport_error); return}
+		used += len(text)
+		short_prompt := recent && len(t["prompt"]) > 12288
+		short_result := recent && size > HISTORY_BYTES
+		if short_prompt {t["prompt"] = clip(t["prompt"], 12288)}
+		parts[i] = {
+			turn    = turn,
+			size    = size,
+			clipped = short_result,
+		}
+		item := public_row(t)
+		item["pruned"] = t["pruned"] != ""
+		item["truncated"] = short_prompt || short_result
+		item["prompt_truncated"] = short_prompt
+		item["result_truncated"] = short_result
+		if used <= RESULT_CHUNK {item["result"] = text}
+		append(&items, item)
+	}
+	data := public_row(session_row)
+	delete_key(&data, "commands")
+	delete_key(&data, "protocol")
+	if used <= RESULT_CHUNK {
+		data["turns"] = items
+		reply(c, data)
+		return
+	}
+	first := string(buf[:min(parts[0].size, len(buf))])
+	stream_results(c, data, 0, parts, first, items)
+}
+
+reply_result :: proc(c: ^Client, data: Obj, turn: int, code: int) {
 	buf: Result_Block = ---
 	text, size, ok := result_window(turn, 0, buf[:])
 	if !ok {fail(c, "cannot read stored result", 1, .transport_error); return}
 	if size <= RESULT_CHUNK {
-		row := item if item != nil else data
-		row["result"] = text
-		reply(c, data, code)
+		fields := data
+		fields["result"] = text
+		reply(c, fields, code)
 		return
 	}
+	stream_results(c, data, code, []Result_Part{{turn = turn, size = size}}, text, nil)
+}
 
+// Freeze the headers once. Only the current output window and the headers
+// of later rows need to outlive this dispatch. Both belong to the client.
+stream_results :: proc(
+	c: ^Client,
+	data: Obj,
+	code: int,
+	parts: []Result_Part,
+	first: string,
+	items: Arr,
+) {
+	c.large = large_buffer(&c.output, RESULT_CHUNK + 2048)
+	alloc := c.output.allocator
 	cursor := Result_Cursor {
-		turn = turn,
-		size = size,
-		code = byte('0' + code),
+		remaining = slice.clone(parts, alloc),
+		code      = byte('0' + code),
 	}
-	c.large = large_buffer(&c.output, 32 * 1024)
 	out := strings.Builder {
 		buf = c.output,
 	}
 	if c.shell.enabled && !c.shell.json && code == 0 {
 		cursor.wire = .Text
-		if item != nil {turn_header(&out, item)}
 	} else {
 		if !c.shell.enabled {strings.write_byte(&out, cursor.code)}
 		payload := data
 		payload["schema_version"] = i64(1)
-		cursor.wire = .Wait
-		if item != nil {
-			cursor.wire = .Turn
-			delete_key(&payload, "turns")
+		if len(items) == 0 {
+			cursor.wire = .Wait
+			open_object(&out, payload, `,"result":"`)
+		} else {
+			cursor.wire = .Turns
 			open_object(&out, payload, `,"turns":[`)
-			payload = item
 		}
-		open_object(&out, payload, `,"result":"`)
+	}
+	for value, i in items {
+		item := obj(value)
+		header: strings.Builder
+		if cursor.wire == .Text {
+			turn_header(&header, item)
+		} else {
+			if i > 0 {strings.write_byte(&header, ',')}
+			delete_key(&item, "result")
+			open_object(&header, item, `,"result":"`)
+		}
+		if i == 0 {
+			strings.write_string(&out, strings.to_string(header))
+		} else {
+			cursor.remaining[i].header = strings.clone(strings.to_string(header), alloc)
+		}
 	}
 	c.output = out.buf
 	begin_write(c)
-	queue_result(c, cursor, text)
+	queue_result(c, cursor, first)
 }
 
 continue_result :: proc(c: ^Client, cursor: Result_Cursor) {
+	part := cursor.remaining[0]
+	if cursor.offset == 0 {append(&c.output, ..transmute([]byte)part.header)}
+	if part.size == 0 {queue_result(c, cursor, ""); return}
 	buf: Result_Block = ---
-	text, size, ok := result_window(cursor.turn, cursor.offset, buf[:])
-	if !ok || size != cursor.size {
-		// A partial reply cannot carry a second status. Omit its terminator
-		// so both clients detect a transport failure.
+	text, size, ok := result_window(part.turn, cursor.offset, buf[:])
+	if !ok || size != part.size {
+		// Never append a second status to a partial reply. A missing
+		// terminator tells both clients that the transfer failed.
 		disconnect(c, "result changed during read", .transport_error)
 		return
 	}
@@ -100,37 +181,44 @@ continue_result :: proc(c: ^Client, cursor: Result_Cursor) {
 }
 
 queue_result :: proc(c: ^Client, cursor: Result_Cursor, text: string) {
-	// The extra byte distinguishes a new scalar from a continuation byte.
-	n := min(len(text), RESULT_CHUNK)
+	part := cursor.remaining[0]
+	end := HISTORY_BYTES if part.clipped else part.size
+	take := min(end - cursor.offset, RESULT_CHUNK)
+	n := take
+	// One byte of lookahead keeps scalars intact at either boundary.
 	if n < len(text) {
 		for n > 0 && text[n] & 0xc0 == 0x80 {n -= 1}
-		if n == 0 {disconnect(c, "invalid stored UTF-8"); return}
+		if n == 0 && take == RESULT_CHUNK {disconnect(c, "invalid stored UTF-8"); return}
 	}
+	last := cursor.offset + take == end
+	body := text[:n]
+	if last && part.clipped {body = cat(body, "…")}
 	if cursor.wire == .Text {
-		append(&c.output, ..transmute([]byte)text[:n])
+		append(&c.output, ..transmute([]byte)body)
 	} else {
 		builder := strings.Builder {
 			buf = c.output,
 		}
-		err := write_json_content(strings.to_writer(&builder), text[:n])
+		err := write_json_content(strings.to_writer(&builder), body)
 		assert(err == nil)
 		c.output = builder.buf
 	}
 	w := &c.state.(Writing)
-	if cursor.offset + n < cursor.size {
-		next := cursor
+	next := cursor
+	if !last {
 		next.offset += n
 		w.pending = next
 		return
 	}
-	w.pending = nil
-	switch cursor.wire {
-	case .Turn:
-		append(&c.output, '"', '}', ']', '}')
-	case .Wait:
-		append(&c.output, '"', '}')
-	case .Text:
+	if cursor.wire == .Text {append(&c.output, '\n')} else {append(&c.output, '"', '}')}
+	if len(cursor.remaining) > 1 {
+		next.remaining = cursor.remaining[1:]
+		next.offset = 0
+		w.pending = next
+		return
 	}
-	append(&c.output, '\n')
+	w.pending = nil
+	if cursor.wire == .Turns {append(&c.output, ']', '}')}
+	if cursor.wire != .Text {append(&c.output, '\n')}
 	if c.shell.enabled {shell_trailer(c, cursor.code)}
 }
