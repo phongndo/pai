@@ -1173,11 +1173,17 @@ def result_streams():
               "e\u0301派🚀\u2028\u2029\u202e\u200d\ufffd\U0010ffff" +
               "".join(chr(i * 127) for i in range(1, 300))).encode() + b"\xff\x80\xc0\xaf"
     escaped = encoded_result(sample)
-    assert encoded_result(sample * 64) == escaped * 64
-    for ch in ("é", "派", "🚀"):
-        for before in range(len(ch.encode()) + 1):
-            prefix = b"x" * (28 * 1024 - before)
-            assert encoded_result(prefix + ch.encode() + b"!") == prefix.decode() + ch + "!"
+    assert encoded_result(sample * 128) == escaped * 128
+    # The first window is on the stack. Read-ahead then covers four
+    # windows at a time. Straddle hits and refills at windows 5 and 9.
+    # Keep enough data left to qualify even at the earliest split.
+    tail = "!" * (96 * 1024)
+    for window in (1, 2, 3, 4, 5, 6, 9):
+        for ch in ("é", "派", "🚀"):
+            for before in range(len(ch.encode()) + 1):
+                prefix = "x" * (window * 28 * 1024 - before)
+                text = prefix + ch + tail
+                assert encoded_result(text.encode()) == text, (window, ch, before)
     # A page can mix short, empty and clipped results. A new turn must
     # not replace an older snapshot or reorder the remaining rows.
     sid = new()
