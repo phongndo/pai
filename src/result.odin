@@ -25,8 +25,7 @@ Result_Cursor :: struct {
 	code:      byte,
 }
 
-// Leave room for ordinary metadata in a 32 KiB output buffer.
-HISTORY_BYTES :: 65536
+HISTORY_BYTES :: 64 * 1024
 RESULT_CHUNK :: 28 * 1024
 Result_Block :: [RESULT_CHUNK + 1]byte
 
@@ -121,15 +120,14 @@ stream_results :: proc(
 	first: string,
 	items: Arr,
 ) {
-	c.large = large_buffer(&c.output, RESULT_CHUNK + 2048)
+	c.large = large_buffer(&c.output, 0)
 	alloc := c.output.allocator
 	cursor := Result_Cursor {
 		remaining = slice.clone(parts, alloc),
 		code      = byte('0' + code),
 	}
-	out := strings.Builder {
-		buf = c.output,
-	}
+	out: strings.Builder
+	longest := 0
 	if c.shell.enabled && !c.shell.json && code == 0 {
 		cursor.wire = .Text
 	} else {
@@ -157,10 +155,16 @@ stream_results :: proc(
 		if i == 0 {
 			strings.write_string(&out, strings.to_string(header))
 		} else {
-			cursor.remaining[i].header = strings.clone(strings.to_string(header), alloc)
+			encoded := strings.to_string(header)
+			longest = max(longest, len(encoded))
+			cursor.remaining[i].header = strings.clone(encoded, alloc)
 		}
 	}
-	c.output = out.buf
+	// A JSON control byte can expand to six bytes. Reserve address space
+	// once, after the headers, and touch only pages actually written.
+	first_header := strings.to_string(out)
+	reserve(&c.output, max(longest, len(first_header)) + 6 * RESULT_CHUNK + 16)
+	append(&c.output, ..transmute([]byte)first_header)
 	begin_write(c)
 	queue_result(c, cursor, first)
 }
