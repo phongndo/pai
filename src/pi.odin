@@ -91,7 +91,8 @@ pi_progress :: proc(x: ^Agent, w: ^Running, m: Obj, batch: ^bool) -> bool {
 	if kind != "tool_execution_start" && kind != "tool_execution_end" {return false}
 	if w.progress.(Pi_Work).compact {return true}
 	native_tool(
-		x, batch,
+		x,
+		batch,
 		str(m["toolCallId"]),
 		str(m["toolName"]),
 		kind == "tool_execution_end",

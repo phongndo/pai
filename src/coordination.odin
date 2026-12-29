@@ -238,7 +238,10 @@ poll_feed :: proc(c: ^Client, s: Observing) {
 		} else {
 			rows = query(
 				"select * from signals_feed where id=? and seq>?" + TOPIC + PAGE,
-				s.sid, s.after, s.filter, s.filter,
+				s.sid,
+				s.after,
+				s.filter,
+				s.filter,
 			)
 		}
 	} else if s.filter == "" {
@@ -246,7 +249,13 @@ poll_feed :: proc(c: ^Client, s: Observing) {
 	} else {
 		rows = query(
 			"select f.* from signals_feed" + SCOPE + TOPIC + PAGE,
-			s.after, s.cwd, s.scope, s.sid, s.sid, s.filter, s.filter,
+			s.after,
+			s.cwd,
+			s.scope,
+			s.sid,
+			s.sid,
+			s.filter,
+			s.filter,
 		)
 	}
 	if len(rows) > 0 {

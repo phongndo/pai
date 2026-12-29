@@ -129,8 +129,12 @@ codex_progress :: proc(x: ^Agent, w: ^Running, m: Obj, batch: ^bool) -> bool {
 		     "collabAgentToolCall":
 			status := str(item["status"])
 			native_tool(
-				x, batch, str(item["id"]), kind,
-				method == "item/completed", status == "failed" || status == "declined",
+				x,
+				batch,
+				str(item["id"]),
+				kind,
+				method == "item/completed",
+				status == "failed" || status == "declined",
 			)
 		case:
 			return false

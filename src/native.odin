@@ -284,7 +284,9 @@ native_tool :: proc(x: ^Agent, batch: ^bool, id, name: string, ended: bool, fail
 	if !valid_selection(id) {return}
 	// All three fields are present on native events. Only ACP patches
 	// need to distinguish absent fields from explicit nulls.
-	Tool :: struct {toolCallId, title, status: string}
+	Tool :: struct {
+		toolCallId, title, status: string,
+	}
 	begin_progress(batch)
 	status := "in_progress"
 	if ended {status = "failed" if failed else "completed"}

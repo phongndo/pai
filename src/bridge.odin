@@ -133,7 +133,8 @@ bridge_json :: proc(name, original: string, remove: bool) -> (string, bool) {
 				}
 				// Adopt only the exact old Pai entry, including its ownership
 				// flags. Preserve user-edited commands and other timeouts.
-				if name == "codex" && kind == "SessionEnd" &&
+				if name == "codex" &&
+				   kind == "SessionEnd" &&
 				   same_entry(decode(bridge_entry(name, kind, j, true)), entry) {
 					mask = j; match = i; upgrade = true; break
 				}
@@ -147,7 +148,12 @@ bridge_json :: proc(name, original: string, remove: bool) -> (string, bool) {
 			if len(items) == 1 && mask & 4 != 0 {list = ""}
 		} else {
 			if match >= 0 && !upgrade {continue}
-			list = edit_member(list, "", bridge_entry(name, kind, mask), match if upgrade else len(items))
+			list = edit_member(
+				list,
+				"",
+				bridge_entry(name, kind, mask),
+				match if upgrade else len(items),
+			)
 		}
 		changed = true
 		group = edit_member(group, kind, list)

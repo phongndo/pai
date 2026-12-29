@@ -106,7 +106,14 @@ claude_progress :: proc(x: ^Agent, w: ^Running, m: Obj, batch: ^bool) -> bool {
 		case "tool_use":
 			native_tool(x, batch, str(b["id"]), str(b["name"]), false)
 		case "tool_result":
-			native_tool(x, batch, str(b["tool_use_id"]), "", true, b["is_error"].(bool) or_else false)
+			native_tool(
+				x,
+				batch,
+				str(b["tool_use_id"]),
+				"",
+				true,
+				b["is_error"].(bool) or_else false,
+			)
 		}
 	}
 	return true

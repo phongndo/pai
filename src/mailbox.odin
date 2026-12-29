@@ -13,7 +13,8 @@ packet :: proc(r: Request, ref: string) -> Obj {
 	t := one(
 		`select id||':'||turn ref,substr(cast(prompt as blob),1,1025) prompt
 		from turns where id=? and turn=? and kind='prompt' and pruned='' and status='done'`,
-		id, turn,
+		id,
+		turn,
 	)
 	if t == nil {return nil}
 	result, size, ok := result_window(num(turn), 0, make([]byte, 4097))
@@ -525,7 +526,11 @@ stop :: proc(c: ^Client, x: ^Agent, r: Request) {
 		return
 	}
 	if r.turn != "" {
-		t := one("select turn,status,id||':'||turn ref from turns where id=? and turn=?", r.id, r.turn)
+		t := one(
+			"select turn,status,id||':'||turn ref from turns where id=? and turn=?",
+			r.id,
+			r.turn,
+		)
 		if t["status"] == "queued" {
 			query("begin")
 			query(

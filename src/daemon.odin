@@ -51,7 +51,9 @@ Observing :: struct {
 }
 Writing :: struct {
 	deadline: int,
-	pending:  union {Result_Cursor},
+	pending:  union {
+		Result_Cursor,
+	},
 }
 Client :: struct {
 	using io: Stream,
@@ -350,7 +352,9 @@ reply :: proc(c: ^Client, payload: Obj, code := 0) {
 
 begin_write :: proc(c: ^Client) {
 	release_wait(c)
-	c.state = Writing{deadline = ms() + 10000}
+	c.state = Writing {
+		deadline = ms() + 10000,
+	}
 }
 
 fail :: proc(c: ^Client, msg: string, code := 1, fault := Fault.invalid_request) {
@@ -583,7 +587,9 @@ serve :: proc() {
 	assert(err == .None)
 	// Keep a small scratch block across polls. Return burst allocations
 	// directly to the OS instead of filling the process heap's free lists.
-	scratch := virtual.Arena{flags = {.Single_Thread}}
+	scratch := virtual.Arena {
+		flags = {.Single_Thread},
+	}
 	if virtual.arena_init_growing(&scratch, 128 * 1024) != nil {return}
 	context.temp_allocator = virtual.arena_allocator(&scratch)
 	context.allocator = context.temp_allocator

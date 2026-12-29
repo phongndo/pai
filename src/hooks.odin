@@ -25,7 +25,9 @@ configure_hooks :: proc() {
 	if !enabled {query("drop trigger if exists queue_hook"); return}
 	query(
 		`create temp trigger queue_hook after insert on events
-        when new.` + NON_TOOL + `
+        when new.` +
+		NON_TOOL +
+		`
         begin insert into outbox(hook,seq,id,turn,at)
             select h.id,new.seq,new.id,new.turn,new.at from hooks h
             join sources s on s.cwd=h.cwd join feed f on f.event=h.topic

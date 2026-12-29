@@ -122,7 +122,9 @@ open_store :: proc() {
 		create table if not exists notices(id text, sender text, key text, seq integer, primary key(id,sender,key));
         create index if not exists by_turn on events(id,turn);
         create index if not exists timeline on events(id,seq);
-        create index if not exists signals on events(id,seq) where ` + NON_TOOL + `;
+        create index if not exists signals on events(id,seq) where ` +
+			NON_TOOL +
+			`;
         create index if not exists reports on events(id) where kind='context';
 		create temp table pending(ticket integer primary key, id text not null, turn integer not null, rpc text not null, params text not null, kind text not null, unique(id,rpc));
 		create unique index if not exists one_active on turns(id)
@@ -197,7 +199,9 @@ open_store :: proc() {
             when 'permission' then 'permission.requested' when 'question' then 'question.requested'
             when 'notification' then 'message.received' when 'children_settled' then 'children.settled'
             else kind end event from events e;
-        create temp view signals_feed as select * from feed where ` + NON_TOOL + `;
+        create temp view signals_feed as select * from feed where ` +
+			NON_TOOL +
+			`;
         create table if not exists hooks(id integer primary key autoincrement,
             cwd text,topic text,program text,digest text,timeout integer,
             state text default 'ready',seq integer default 0,last_failure text default '',failure_seq integer default 0,
@@ -285,8 +289,7 @@ event :: proc(id, turn, kind: string, detail := "", data := "") {
 		detail,
 		data,
 	)
-	if event_watchers > 0 ||
-	   (kind != "tool_call" && kind != "tool_call_update") {mark_dirty(id)}
+	if event_watchers > 0 || (kind != "tool_call" && kind != "tool_call_update") {mark_dirty(id)}
 }
 
 session :: proc(id, cwd: string) -> Row {

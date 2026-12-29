@@ -63,7 +63,11 @@ history :: proc(id, turn: string) -> Obj {
 	if turn == "" {
 		rows = query("select * from feed where id=? order by seq desc limit 50", id)
 	} else {
-		rows = query("select * from feed where id=? and turn=? order by seq desc limit 50", id, turn)
+		rows = query(
+			"select * from feed where id=? and turn=? order by seq desc limit 50",
+			id,
+			turn,
+		)
 	}
 	return Obj{"events" = event_rows(rows[:])}
 }

@@ -59,8 +59,11 @@ write_json_content :: proc(w: io.Writer, s: string) -> io.Error {
 	for i := 0; i < len(s); {
 		if len(s) - i >= 16 {
 			v := intrinsics.unaligned_load(cast(^simd.u8x16)raw_data(s[i:]))
-			special := simd.lanes_lt(v, simd.u8x16(32)) | simd.lanes_gt(v, simd.u8x16(126)) |
-			           simd.lanes_eq(v, simd.u8x16('"')) | simd.lanes_eq(v, simd.u8x16('\\'))
+			special :=
+				simd.lanes_lt(v, simd.u8x16(32)) |
+				simd.lanes_gt(v, simd.u8x16(126)) |
+				simd.lanes_eq(v, simd.u8x16('"')) |
+				simd.lanes_eq(v, simd.u8x16('\\'))
 			if simd.reduce_or(special) == 0 {i += 16; continue}
 		}
 		b := s[i]
